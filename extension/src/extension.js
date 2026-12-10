@@ -29,7 +29,7 @@ function activate(ctx) {
   const cwd = () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
   const views = new Set();
   const DEFAULT_CATS = { dev: 'développement', tests: 'tests', docs: 'documentation', qualite: 'qualité', front: 'front' };
-  let session = null, skills = [], routing = null, hooked = false, mailUp = false, mailServer = null, mailWatcher = null, limits = null, terminal = null, watcher, cxWatcher, timer;
+  let session = null, skills = [], routing = null, hooked = false, mailUp = false, mailServer = null, mailWatcher = null, limits = null, terminal = null, watcher, waitDir, cxWatcher, timer;
 
   const data = () => ({ project: cwd(), session, skills, routing, hooked, limits, route: route(routing, session?.lastPrompt),
     routes: Object.fromEntries((session?.agents || []).map((a) => [a.id, route(routing, a.lastPrompt)])), now: Date.now(),
@@ -61,7 +61,13 @@ function activate(ctx) {
   // la première session Claude du projet : on réessaie à chaque rafraîchissement.
   function ensureWatch() {
     if (disposed || watcher || !cwd()) return;
-    try { watcher = fs.watch(projectDir(projectsDir, cwd()), { recursive: true }, later); watcher.on('error', () => { watcher.close(); watcher = null; }); } catch { /* pas encore de session */ }
+    try {
+      watcher = fs.watch(projectDir(projectsDir, cwd()), { recursive: true }, later); watcher.on('error', () => { watcher.close(); watcher = null; });
+      waitDir?.close(); waitDir = null;
+    } catch {
+      // Pas encore de session : on guette la création du dossier du projet dans ~/.claude/projects (première session Claude).
+      if (!waitDir) try { fs.mkdirSync(projectsDir, { recursive: true }); waitDir = fs.watch(projectsDir, later); waitDir.on('error', () => { waitDir.close(); waitDir = null; }); } catch { /* ~/.claude inaccessible */ }
+    }
   }
 
   // Codex : dossier global (pas par projet), surveillé s'il existe.
@@ -428,7 +434,7 @@ new EventSource('/events?t=${web}').onmessage = (e) => dispatchEvent(new Message
     mailWatcher.on('error', () => { mailWatcher?.close(); mailWatcher = null; });
   } catch (e) { console.error('Vigie', e); }
   refresh();
-  ctx.subscriptions.push({ dispose: () => { disposed = true; mailWatcher?.close(); mailServer?.close(); clearTimeout(stale); clearTimeout(timer); watcher?.close(); watcher = null; cxWatcher?.close(); cxWatcher = null; clients.forEach((c) => c.end()); server?.close(); } });
+  ctx.subscriptions.push({ dispose: () => { disposed = true; mailWatcher?.close(); mailServer?.close(); clearTimeout(stale); clearTimeout(timer); watcher?.close(); watcher = null; waitDir?.close(); waitDir = null; cxWatcher?.close(); cxWatcher = null; clients.forEach((c) => c.end()); server?.close(); } });
   // Ancien hook par projet encore là : on propose le passage au routeur global (une fois par ouverture).
   let old = false;
   try { old = !hooked && OLD_HOOK.test(fs.readFileSync(localSettings(), 'utf8')); } catch { /* pas de projet ou pas de settings.local.json */ }

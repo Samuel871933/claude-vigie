@@ -471,7 +471,7 @@ function renderLive(d, agents) {
   const o = { ...(sel?.origin || {}) }, ctx = sel?.context || 0, known = Object.values(o).reduce((a, b) => a + b, 0);
   if (known > ctx && known) for (const k in o) o[k] = (o[k] * ctx) / known;
   o.sys = Math.max(0, ctx - Object.values(o).reduce((a, b) => a + b, 0));
-  $('ocx').textContent = `contexte actuel ${sel?.lead ? `du ${sel.name}` : `de ${sel?.name}`} ≈ ${fmt(ctx)} (${Math.round((ctx / CTX) * 100)} %)`;
+  $('ocx').textContent = `contexte actuel${sel ? (sel.lead ? ` du ${sel.name}` : ` de ${sel.name}`) : ''} ≈ ${fmt(ctx)} (${Math.round((ctx / CTX) * 100)} %)`;
   $('stack').innerHTML = OR.map(([k, , v]) => `<i style="width:${ctx ? ((o[k] || 0) / ctx) * 100 : 0}%;background:var(${v})"></i>`).join('');
   $('leg').innerHTML = OR.map(([k, l, v]) => `<div><i style="background:var(${v})"></i><span>${l}</span><span>≈ ${fmt(o[k] || 0)}</span><span>${ctx ? Math.round(((o[k] || 0) / ctx) * 100) : 0}%</span></div>`).join('');
   $('big').innerHTML = (s?.events || []).filter((e) => e.tool !== 'texte' && e.tok > 0 && e.aid === sel?.id).sort((a, b) => b.tok - a.tok).slice(0, 5)
