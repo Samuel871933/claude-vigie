@@ -1,0 +1,137 @@
+// Extension chargée avec une fausse API vscode : installation du routeur, éditeur de skill (validation, écriture, test).
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const Module = require('module');
+
+const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'vigie-e-'));
+// Faux home : l'installation écrit dans ~/.claude, jamais dans celui de la machine.
+const home = (process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'vigie-h-')));
+const us = path.join(home, '.claude', 'skills', 'perso');
+fs.mkdirSync(us, { recursive: true });
+fs.writeFileSync(path.join(us, 'SKILL.md'), '---\nname: perso\ndescription: d\n---\nCorps perso\n');
+// Ancien hook par projet, à retirer à l'installation ; l'autre hook de l'utilisateur est gardé.
+fs.mkdirSync(path.join(cwd, '.claude'), { recursive: true });
+fs.writeFileSync(path.join(cwd, '.claude', 'settings.local.json'), JSON.stringify({ permissions: { allow: ['x'] }, hooks: {
+  UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node "/h/.vscode/extensions/local.vigie-0.1.0/src/router.js"' }] }, { hooks: [{ type: 'command', command: 'autre' }] }],
+  PreToolUse: [{ matcher: 'Task|Agent', hooks: [{ type: 'command', command: 'node "/h/.vscode/extensions/local.vigie-0.1.0/src/router.js"' }] }] } }));
+const providers = {}, commands = {}, panels = [], opened = [];
+const noop = () => {};
+const vscode = {
+  StatusBarAlignment: { Left: 1 }, ViewColumn: { Active: -1 },
+  Uri: { file: (f) => ({ fsPath: f }), parse: (u) => u }, RelativePattern: class {},
+  env: { openExternal: (u) => opened.push(u) },
+  workspace: { workspaceFolders: [{ uri: { fsPath: cwd } }], createFileSystemWatcher: () => ({ onDidChange: noop, onDidCreate: noop, onDidDelete: noop, dispose: noop }) },
+  extensions: { getExtension: () => null },
+  commands: { registerCommand: (id, fn) => ((commands[id] = fn), { dispose: noop }), executeCommand: () => Promise.resolve() },
+  window: {
+    createStatusBarItem: () => ({ show: noop, dispose: noop }),
+    registerWebviewViewProvider: (id, p) => ((providers[id] = p), { dispose: noop }),
+    createWebviewPanel: () => {
+      const p = { sent: [], webview: { postMessage: (m) => p.sent.push(m), onDidReceiveMessage: (fn) => (p.recv = fn) }, onDidDispose: noop, reveal: noop };
+      panels.push(p);
+      return p;
+    },
+    showTextDocument: noop, showInformationMessage: noop, showWarningMessage: noop, showErrorMessage: noop, onDidCloseTerminal: () => ({ dispose: noop }),
+  },
+};
+const load = Module._load;
+Module._load = function (req, ...rest) { return req === 'vscode' ? vscode : load.call(this, req, ...rest); };
+const { activate } = require('../src/extension');
+const ctx = { subscriptions: [], globalState: { get: () => undefined, update() {} }, extensionPath: path.join(__dirname, '..') };
+activate(ctx);
+
+test('installRouter: hook global vers ~/.claude/vigie, idempotent, config globale, ancien hook retiré', () => {
+  commands['vigie.installRouter']();
+  commands['vigie.installRouter']();
+  const st = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'));
+  assert.equal(st.hooks.UserPromptSubmit.length, 1);
+  assert.equal(st.hooks.UserPromptSubmit[0].hooks[0].command, `node '${path.join(home, '.claude', 'vigie', 'router.js')}'`);
+  assert.equal(st.hooks.PreToolUse.length, 1);
+  assert.equal(st.hooks.PreToolUse[0].matcher, 'Task|Agent');
+  for (const n of ['router.js', 'transcript.js', 'skillfile.js', 'pricing.js']) assert.ok(fs.existsSync(path.join(home, '.claude', 'vigie', n)), n);
+  const g = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'vigie-routing.json'), 'utf8'));
+  assert.equal(g.skills.perso.mode, 'auto');
+  assert.ok(!fs.existsSync(path.join(cwd, '.claude', 'vigie-routing.json')));
+  const loc = JSON.parse(fs.readFileSync(path.join(cwd, '.claude', 'settings.local.json'), 'utf8'));
+  assert.deepEqual(loc, { permissions: { allow: ['x'] }, hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'autre' }] }] } });
+});
+
+test('éditeur: skill utilisateur routée → config globale, et la copie du routeur l\'injecte depuis un autre projet', () => {
+  commands['vigie.newSkill']();
+  const p = panels.at(-1);
+  p.recv('ready');
+  p.recv({ save: { name: 'perso', description: 'd', cat: 'docs', prio: '1', mode: 'routee', keywords: 'bonbon', body: 'Corps perso\n' } });
+  assert.ok(!p.sent.at(-1).error, JSON.stringify(p.sent.at(-1)));
+  const g = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'vigie-routing.json'), 'utf8'));
+  assert.deepEqual(g.skills.perso, { cat: 'docs', prio: 1, mode: 'routee', keywords: ['bonbon'] });
+  assert.match(fs.readFileSync(path.join(us, 'SKILL.md'), 'utf8'), /disable-model-invocation: true/);
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'vigie-o-'));
+  const out = require('child_process').execFileSync('node', [path.join(home, '.claude', 'vigie', 'router.js')],
+    { input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: 'un bonbon ?', cwd: other }), env: { ...process.env, HOME: home } }).toString();
+  assert.match(JSON.parse(out).hookSpecificOutput.additionalContext, /Corps perso/);
+});
+
+test('éditeur: nouvelle skill, validation, écriture SKILL.md + routage, test de routage', () => {
+  commands['vigie.newSkill']();
+  const p = panels[0];
+  p.recv('ready');
+  assert.equal(p.sent.at(-1).editor.isNew, true);
+  const form = { name: 'demo', description: 'Démo', cat: 'tests', prio: '1', mode: 'routee', keywords: '', body: '# Démo\n' };
+  p.recv({ save: form });
+  assert.ok(p.sent.at(-1).error, 'routée sans mot-clé refusée');
+  p.recv({ save: { ...form, name: '../evil', keywords: 'x' } });
+  assert.ok(p.sent.at(-1).error, 'nom avec chemin refusé');
+  assert.ok(!fs.existsSync(path.join(cwd, '.claude', 'evil')));
+  p.recv({ save: { ...form, keywords: 'démo, essai' } });
+  const md = fs.readFileSync(path.join(cwd, '.claude', 'skills', 'demo', 'SKILL.md'), 'utf8');
+  assert.match(md, /^---\nname: demo\ndescription: "Démo"\ndisable-model-invocation: true\n---\n# Démo\n$/);
+  const cfg = JSON.parse(fs.readFileSync(path.join(cwd, '.claude', 'vigie-routing.json'), 'utf8'));
+  assert.deepEqual(cfg.skills.demo, { cat: 'tests', prio: 1, mode: 'routee', keywords: ['démo', 'essai'] });
+  // Repassée en auto : redevient visible par Claude.
+  p.recv({ save: { ...form, mode: 'auto' } });
+  assert.doesNotMatch(fs.readFileSync(path.join(cwd, '.claude', 'skills', 'demo', 'SKILL.md'), 'utf8'), /disable-model-invocation/);
+  p.recv({ test: { ...form, keywords: 'essai', prompt: 'un essai' } });
+  assert.deepEqual(p.sent.at(-1).tested.ids, ['demo']);
+  p.recv({ edit: 'inexistante' }); // ignoré, pas d'exception
+});
+
+test('installLimits: enveloppe la status line existante, idempotent ; le script garde rate_limits et relance l\'ancienne', () => {
+  const f = path.join(home, '.claude', 'settings.json');
+  const st = JSON.parse(fs.readFileSync(f, 'utf8'));
+  fs.writeFileSync(f, JSON.stringify({ ...st, statusLine: { type: 'command', command: 'echo ancienne' } }));
+  commands['vigie.installLimits']();
+  commands['vigie.installLimits']();
+  const dir = path.join(home, '.claude', 'vigie'), sl = path.join(dir, 'statusline.js');
+  const after = JSON.parse(fs.readFileSync(f, 'utf8'));
+  assert.equal(after.statusLine.command, `node '${sl}'`);
+  assert.ok(after.hooks.UserPromptSubmit, 'hooks gardés');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'statusline-prev.json'), 'utf8')).command, 'echo ancienne');
+  const rl = { five_hour: { used_percentage: 42, resets_at: 1 }, seven_day: { used_percentage: 7, resets_at: 2 } };
+  const out = require('child_process').execFileSync('node', [sl], { input: JSON.stringify({ rate_limits: rl }), encoding: 'utf8' });
+  assert.equal(out.trim(), 'ancienne');
+  const u = JSON.parse(fs.readFileSync(path.join(dir, 'usage.json'), 'utf8'));
+  assert.equal(u.five_hour.used_percentage, 42);
+  assert.ok(u.at > 0);
+});
+
+test('navigateur : 127.0.0.1 seulement, jeton et Host exigés, page live + flux SSE', async () => {
+  commands['vigie.openBrowser']();
+  for (let i = 0; !opened.length && i < 50; i++) await new Promise((r) => setTimeout(r, 20));
+  const u = new URL(opened[0]);
+  assert.equal(u.hostname, '127.0.0.1');
+  const page = await (await fetch(u)).text();
+  assert.match(page, /class="v-live web"/); assert.match(page, /connect-src 'self'/); assert.match(page, new RegExp(`/events\\?t=${u.searchParams.get('t')}`));
+  assert.doesNotMatch(page, /acquireVsCodeApi\(\)/);
+  assert.equal((await fetch(`${u.origin}/?t=faux`)).status, 403);
+  const http = require('http'); // Host d'une autre origine (DNS rebinding) refusé
+  const st = await new Promise((ok) => http.get({ host: '127.0.0.1', port: u.port, path: u.pathname + u.search, headers: { host: 'evil.test:' + u.port } }, (res) => { res.resume(); ok(res.statusCode); }));
+  assert.equal(st, 403);
+  const ac = new AbortController(), res = await fetch(`${u.origin}/events?t=${u.searchParams.get('t')}`, { signal: ac.signal });
+  const { value } = await res.body.getReader().read();
+  assert.match(Buffer.from(value).toString(), /^data: \{"project":/);
+  ac.abort();
+  ctx.subscriptions.forEach((x) => x.dispose?.());
+});

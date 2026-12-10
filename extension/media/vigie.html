@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{{nonce}}'; base-uri 'none'; form-action 'none';">
+<title>Vigie</title>
+<!-- Une seule page pour les trois vues (skills, live, timeline) : body.v-<vue> n'affiche que la sienne. Styles repris de vigie-maquette.html. -->
+<style>
+  :root{
+    --bg:#0f1115; --panel:#161a21; --panel2:#1c212a; --line:#262c37;
+    --txt:#d7dce4; --mute:#7d8796; --acc:#e0895a; --acc2:#6fb3d2; --acc-bg:#3a2518; --acc-txt:#ffd2b8;
+    --ok:#7bc47f; --warn:#e5c07b; --c1:#8a7fd0; --c2:#c58fb5; --c3:#5fa89a; --c4:#b0b86a; --status:#2a1a10;
+    --mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--txt);font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;padding:0!important}
+  button{font:inherit;color:inherit;cursor:pointer}
+  body:not(.v-skills) #skills-v, body:not(.v-live) #live-v, body:not(.v-timeline) #tl-v, body:not(.v-editor) #ed-v{display:none}
+  .lit{outline:1px dashed var(--acc);outline-offset:-1px;background:var(--panel2)}
+  .pill{font:11px var(--mono);padding:2px 8px;border-radius:99px;background:var(--panel2);border:1px solid var(--line);color:var(--mute)}
+  .pill.live{color:var(--ok)}
+  .pill.live::before{content:"● ";animation:blink 1.4s infinite}
+  @keyframes blink{50%{opacity:.25}}
+  .empty,em{font:italic 11px system-ui;color:var(--mute)}
+  /* Arbre des skills */
+  .legend{margin:8px 10px;padding:6px 8px;border-radius:6px;background:var(--panel);font-size:11px;color:var(--mute);display:grid;grid-template-columns:auto 1fr;gap:3px 8px}
+  .tree{padding:0 10px 12px;font-size:12.5px}
+  .root{font:600 12px var(--mono);padding:2px 4px 4px;display:flex;align-items:center;gap:6px}
+  .loose{display:flex;align-items:center;gap:8px;margin:6px 4px;padding:6px 8px;border:1px dashed var(--line);border-radius:6px;color:var(--mute);font-size:11.5px}
+  .loose button{margin-left:auto}
+  .lvl{font:600 10px var(--mono);text-transform:uppercase;letter-spacing:.06em;color:var(--mute);padding:8px 4px 2px}
+  .cat>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:6px;padding:4px;border-radius:5px;font-weight:600}
+  .cat>summary::-webkit-details-marker{display:none}
+  .cat>summary:hover{background:var(--panel2)}
+  .chev{display:inline-block;width:10px;color:var(--mute);transition:transform .2s}
+  .cat[open]>summary .chev{transform:rotate(90deg)}
+  .cnt{white-space:nowrap;margin-left:auto;font:10px var(--mono);color:var(--mute);background:var(--panel2);border-radius:99px;padding:0 7px}
+  .cnt.u{color:var(--status);background:var(--acc)}
+  .cnt.l{color:var(--acc-txt);background:none;border:1px solid var(--line)}
+  .cat ul{list-style:none;margin:0 0 4px 9px;padding-left:14px;border-left:1px solid var(--line)}
+  .cat li{position:relative}
+  .cat li::before{content:"";position:absolute;left:-14px;top:15px;width:11px;border-top:1px solid var(--line)}
+  .cat li:last-child::after{content:"";position:absolute;left:-15px;top:16px;bottom:0;width:2px;background:var(--bg)}
+  .node{padding:5px 6px;border-radius:6px;cursor:pointer;border:1px solid transparent}
+  .node:hover{background:var(--panel2)}
+  .node.active{background:color-mix(in srgb,var(--a) 16%,transparent);border-color:var(--a)}
+  .nl{display:flex;align-items:center;gap:6px;font-family:var(--mono)}
+  .nl b{font-weight:500;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .node.used .nl b{color:var(--acc-txt)}
+  .mode{width:16px;text-align:center;flex:none}
+  .who{display:flex;gap:2px;flex:none}
+  .av{width:16px;height:16px;border-radius:50%;font:700 9px/16px var(--mono);text-align:center;color:var(--status);background:var(--a);opacity:.5}
+  .av.on{opacity:1;box-shadow:0 0 0 2px var(--bg),0 0 8px var(--a);animation:blink 1.4s infinite}
+  .p{font:9.5px var(--mono);border-radius:3px;padding:0 4px;flex:none}
+  .p1{background:var(--acc);color:var(--status)}.p2{background:var(--warn);color:var(--status)}.p3{border:1px solid var(--line);color:var(--mute)}
+  .kws{display:flex;flex-wrap:wrap;gap:3px;padding:3px 0 0 22px}
+  .kws span{font:10px var(--mono);border:1px solid var(--line);border-radius:3px;padding:0 5px;color:var(--acc2)}
+  .kws span.hit{border-color:var(--acc);color:var(--status);background:var(--acc)}
+  .kws em{font:italic 10px system-ui;color:var(--mute)}
+  .route{font:11.5px var(--mono);margin-top:6px}
+  .route div{display:flex;flex-direction:column;padding:3px 0}
+  .route span{color:var(--mute)}.route .in{color:var(--acc)}.route .gain{color:var(--ok)}
+  .route b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .route div.empty{white-space:normal}
+  .route button{margin-top:6px;background:var(--panel2);border:1px solid var(--line);border-radius:5px;padding:1px 8px;font-size:11px}
+  .route button:hover{border-color:var(--acc)}
+  /* En direct */
+  .top{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:10px 12px}
+  .top .sp{flex:1}
+  .web .top button,.web #classify{display:none}
+  /* Barres de défilement aux couleurs du thème (fines, discrètes, plus visibles au survol). */
+  *{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+  *:hover{scrollbar-color:#3a4250 transparent}
+  ::-webkit-scrollbar{width:10px;height:10px}
+  ::-webkit-scrollbar-track{background:transparent}
+  ::-webkit-scrollbar-thumb{background:var(--line);border:3px solid transparent;border-radius:99px;background-clip:padding-box}
+  ::-webkit-scrollbar-thumb:hover{background-color:#3a4250}
+  ::-webkit-scrollbar-corner{background:transparent}
+  /* Navigateur : une seule page, un seul pas d'espacement (--g). Skills en barre à gauche ; au clic sur un agent,
+     son historique s'ouvre sous Agents (dans VS Code, chaque vue a son panneau). */
+  body.web{--g:12px;display:grid;grid-template-columns:minmax(0,1fr);align-items:start}
+  body.web #live-v{padding:var(--g);min-width:0}
+  body.web .top{padding:0 0 var(--g)}
+  body.web .card{margin:0 0 var(--g)}
+  body.web.v-live .cols{gap:0 var(--g)}
+  body.web #skills-v{display:block;order:1;min-width:0;padding:var(--g);overflow-x:hidden}
+  body.web .legend{margin:0 0 var(--g);padding:8px 10px;border:1px solid var(--line)}
+  body.web .tree{padding:0}
+  /* Listes longues : hauteur bornée, défilement interne, la page reste lisible. */
+  body.web #agents,body.web #mail{max-height:min(520px,62vh);overflow-y:auto;scrollbar-gutter:stable;padding-right:4px}
+  body.web #tl-v{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:0 0 var(--g)}
+  body.web.foc #tl-v{display:block}
+  #tlh{display:none}body.web #tlh{display:flex;margin-bottom:6px}
+  body.web #tl-v .ttabs{display:none}
+  body.web #tl-v .ro{padding:2px 0 6px}
+  body.web #tl-v .ev{grid-template-columns:58px minmax(0,1fr) auto}body.web #tl-v .ev .ag{display:none}
+  body.web .tl{padding:0 4px 0 0;max-height:min(480px,55vh);overflow-y:auto;scrollbar-gutter:stable}
+  @media(min-width:900px){
+    body.web{grid-template-columns:380px minmax(0,1fr)}
+    body.web #skills-v{order:0;position:sticky;top:0;height:100vh;overflow-y:auto;border-right:1px solid var(--line);background:color-mix(in srgb,var(--panel) 45%,var(--bg))}
+  }
+  .agent .up{color:var(--mute);font-weight:400;margin-right:4px}
+  .top button{background:var(--panel2);border:1px solid var(--line);border-radius:5px;padding:1px 8px;font-size:11px}
+  .top button:hover{border-color:var(--acc)}
+  /* Onglet d'éditeur (large) : bandeau d'état en haut, Agents en colonne principale, le reste en colonne latérale. */
+  .cols{display:block}
+  @media(min-width:760px){
+    body.v-live .cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,380px);gap:0;align-items:start}
+    body.v-live .side .card{margin-left:0} /* écart entre colonnes = marge des cartes (12 px), comme sur les bords */
+    body.v-live .main,body.v-live .side{min-width:0}
+    /* La colonne latérale suit le défilement : plus de vide à droite quand la liste d'agents est longue. */
+    body.v-live .side{position:sticky;top:0;max-height:100vh;overflow-y:auto}
+    body.v-live #c-tok{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 28px;align-items:center}
+    body.v-live #c-tok .sub{grid-column:1}.big{font-size:30px}
+    body.v-live #c-tok .meter{grid-column:2;grid-row:1/4}
+  }
+  /* Écran large : les messages passent à droite des agents, pour des lignes moins longues. */
+  @media(min-width:1200px){
+    body.v-live .card:has(#mail:not(:empty)){display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 16px;align-items:start}
+    body.v-live .card:has(#mail:not(:empty)) > .sub{grid-column:1}
+    body.v-live #mail{grid-column:2;grid-row:1/3;margin-top:0;padding:0 0 0 16px;border-top:0;border-left:1px solid var(--line)}
+  }
+  /* Cartes d'agents encadrées à toutes les largeurs (sinon la pastille et le contour de sélection touchent les bords). */
+  body.v-live .agent{padding:9px 10px;margin-bottom:4px;border:1px solid var(--line);border-radius:8px;border-bottom:1px solid var(--line);font-size:13px}
+  body.v-live .agent.run{background:color-mix(in srgb,var(--a) 9%,var(--panel));border-color:color-mix(in srgb,var(--a) 55%,var(--line))}
+  body.v-live .agent .now{font-size:11.5px}
+  .lim-old .lim{opacity:.5}
+  /* Messages entre agents */
+  #mail:empty{display:none}
+  #mail{margin-top:10px;padding-top:8px;border-top:1px solid var(--line);font-size:12px}
+  #mail .mh{color:var(--mute);font-size:11px;margin-bottom:6px}
+  #mail .who{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px}
+  #mail .who span{font:10.5px var(--mono);border:1px solid var(--line);border-radius:99px;padding:0 8px;color:var(--mute)}
+  #mail .who span.act{color:var(--status);background:var(--acc);border-color:var(--acc)}
+  #mail .who span.act::before{content:"● "}
+  #mail .msg{display:grid;grid-template-columns:auto 1fr;gap:0 8px;padding:3px 4px;border-bottom:1px dashed var(--line)}
+  #mail .msg:last-child{border-bottom:0}
+  #mail .msg.new{animation:mailnew 2.4s ease-out}
+  #mail .msg b{font:600 11px var(--mono);white-space:nowrap}
+  #mail .msg time{font:10.5px var(--mono);color:var(--mute);justify-self:end;grid-column:2;grid-row:1}
+  #mail .msg p{grid-column:1/3;margin:0;color:var(--txt);overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}
+  #mail .none{color:var(--mute);font-size:11.5px}
+  @keyframes mailnew{from{background:color-mix(in srgb,var(--acc) 30%,transparent)}to{background:transparent}}
+  @media (prefers-reduced-motion:reduce){#mail .msg.new{animation:none;border-left:2px solid var(--acc)}}
+  .agent .hide{margin-left:6px;padding:0 5px;border:1px solid var(--line);border-radius:4px;background:none;color:inherit;opacity:.55;cursor:pointer;font:inherit;line-height:1.3}
+.agent .hide:hover,.agent .hide:focus-visible{opacity:1}
+.card{margin:0 12px 12px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+  .big{font:600 22px var(--mono)}.sub{color:var(--mute);font-size:11px;display:flex;justify-content:space-between;gap:8px}
+  .bar{height:6px;background:var(--panel2);border-radius:3px;overflow:hidden;margin-top:6px;display:flex}
+  .bar i{display:block;height:100%;background:linear-gradient(90deg,var(--acc2),var(--acc));transition:width .6s}
+  .split{display:flex;justify-content:space-between;font:11px var(--mono);color:var(--mute);margin-top:6px}
+  .split b{color:var(--txt);font-weight:500}
+  .split{flex-wrap:wrap;gap:2px 14px}
+  .stack{height:10px}
+  .leg{margin-top:8px;font:11px var(--mono)}
+  .leg div{display:grid;grid-template-columns:10px 1fr auto 36px;gap:6px;align-items:center;padding:1px 0}
+  .leg i{width:8px;height:8px;border-radius:2px}
+  .leg span:nth-child(3),.leg span:nth-child(4){text-align:right;color:var(--mute)}
+  .agent{display:grid;grid-template-columns:10px minmax(80px,1fr) auto;gap:2px 8px;align-items:center;padding:5px 0;border-bottom:1px dashed var(--line);font-size:12px}
+  .agent:last-child{border-bottom:0}
+  .agent .st{grid-row:1}
+  .agent .st{width:8px;height:8px;border-radius:50%;background:var(--a);opacity:.35}
+  .agent.run .st{opacity:1;box-shadow:0 0 6px var(--a);animation:blink 1.4s infinite}
+  .agent b{color:var(--a);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .agent .meta,.agent .now{font:10.5px var(--mono);color:var(--mute)}
+  .agent .now{grid-column:2/4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .agent.run .now{color:var(--acc-txt)}
+  .sks{grid-column:2/4;display:flex;flex-wrap:wrap;gap:4px;margin-top:2px}
+  .sks span{font:10.5px var(--mono);border:1px solid var(--line);border-radius:4px;padding:0 6px;color:var(--mute)}
+  .sks span.on{border-color:var(--a);color:var(--status);background:var(--a)}
+  .task{display:flex;gap:8px;align-items:flex-start;padding:3px 0;font-size:12px}
+  .task .b{width:13px;height:13px;border:1.5px solid var(--mute);border-radius:3px;flex:none;margin-top:2px}
+  .task.completed{color:var(--mute);text-decoration:line-through}
+  .task.completed .b{background:var(--ok);border-color:var(--ok)}
+  .task.in_progress .b{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc-bg)}
+  .task.in_progress{color:var(--acc-txt)}
+  .lim{margin-top:10px}.lim:first-child{margin-top:2px}
+  .lim .l1{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+  .lim .l1 b{font-weight:500;font-size:12px}
+  .lim .pc{font:600 16px var(--mono)}
+  .lim .rs{font:10.5px var(--mono);color:var(--mute);margin-top:4px}
+  .lim.hi .bar i{background:var(--warn)}.lim.hi .pc{color:var(--warn)}
+  div.used div{display:flex;justify-content:space-between;font:11.5px var(--mono);padding:2px 0;gap:8px}
+  div.used span{color:var(--mute)}
+  #agents{margin-top:8px}
+  #big b{flex:1;min-width:0}#big span{white-space:nowrap}
+  .agent{cursor:pointer;border-radius:6px}
+  .agent.sel{outline:2px solid var(--a);outline-offset:-1px}
+  .agent .usd{color:var(--ok)}
+  /* Chronologie : onglets par agent */
+  .ttabs{display:flex;flex-wrap:wrap;gap:4px;padding:6px 10px;position:sticky;top:0;background:var(--bg);border-bottom:1px solid var(--line)}
+  .ttab{font:11px var(--mono);background:var(--panel2);border:1px solid var(--line);border-radius:4px;padding:0 8px;color:var(--a,var(--txt))}
+  .ttab.on{border-color:var(--a,var(--acc));box-shadow:inset 0 -2px 0 var(--a,var(--acc))}
+  .ro{font:italic 11px system-ui;color:var(--mute);padding:4px 10px 0}
+  .ro:empty{display:none}
+  .ev.txt .dt{white-space:pre-wrap;color:var(--acc-txt)}
+  /* Éditeur de skill */
+  #ed-v{max-width:760px;padding:14px 18px;font-size:12.5px}
+  #ed-v .path{font:11px var(--mono);color:var(--mute);margin-bottom:10px;word-break:break-all}
+  #ed-v label{display:flex;flex-direction:column;gap:3px;margin-bottom:10px;font-weight:600}
+  #ed-v small{font-weight:400;color:var(--mute)}
+  #ed-v input,#ed-v textarea,#ed-v select{font:12px var(--mono);color:var(--txt);background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:5px 7px}
+  #ed-v input:focus,#ed-v textarea:focus,#ed-v select:focus{outline:1px solid var(--acc)}
+  #ed-v fieldset{border:1px solid var(--line);border-radius:8px;padding:8px 10px 0;margin-bottom:10px;display:flex;flex-wrap:wrap;gap:0 12px}
+  #ed-v legend{padding:0 6px;color:var(--acc);font-weight:600}
+  #ed-v fieldset label{flex:1 1 140px}
+  #ed-v .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  .btn{background:var(--acc);color:var(--status);border:0;border-radius:5px;padding:4px 12px;font-weight:600}
+  .btn.ghost{background:var(--panel2);color:var(--txt);border:1px solid var(--line);font-weight:400}
+  .note{font-size:11px;color:var(--mute)}
+  #ed-v .files{display:block;padding:6px 10px 8px;max-height:180px;overflow:auto}
+  #ed-v .files:empty{display:none}
+  .files .fr{display:flex;gap:8px;align-items:baseline;padding:3px 0}
+  .files .fd{flex:0 0 90px;font:11px var(--mono);color:var(--mute);text-align:right}
+  .files .fl{display:flex;flex-wrap:wrap;gap:4px}
+  .files a{font:11px var(--mono);color:var(--txt);text-decoration:none;background:var(--panel2);border:1px solid var(--line);border-radius:99px;padding:1px 8px}
+  .files a:hover{border-color:var(--acc);color:var(--acc)}
+  .toast{white-space:pre-wrap;font:12px var(--mono);border:1px solid var(--acc);background:var(--panel2);border-radius:6px;padding:8px 12px;margin-top:10px}
+  .toast.err{border-color:var(--warn);color:var(--warn)}
+  .toast:empty{display:none}
+  /* Chronologie */
+  .tl{padding:4px 10px 8px;font:11px var(--mono)}
+  .ev{display:grid;grid-template-columns:58px 140px 1fr auto;gap:8px;padding:2px 0;border-bottom:1px dashed var(--line)}
+  .ev .tm{color:var(--mute)}.ev .ag{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ev .dt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ev .tag{color:var(--acc)}
+  .ev.pr{cursor:pointer}.ev.pr .tag{color:var(--ok)}.ev.pr:hover{background:var(--panel2)}
+  .ev.pr.open .dt{white-space:pre-wrap;word-break:break-word;color:var(--txt)}
+  .route .more{background:none;border:0;padding:0;margin:0;color:var(--acc2);font-size:11px;cursor:pointer;align-self:flex-start}
+  .route b.full{white-space:pre-wrap;word-break:break-word;max-height:50vh;overflow:auto}
+  @media(max-width:420px){ .ev{grid-template-columns:54px 1fr auto} .ev .ag{display:none} }
+</style>
+</head>
+<body class="v-{{view}}">
+
+<div id="skills-v">
+  <div class="legend">
+    <span>✦</span><span>Claude décide seul (description)</span>
+    <span>🔑</span><span>routée : chargée quand un mot-clé apparaît</span>
+    <span><span class="p p1">P1</span></span><span>priorité si plusieurs correspondent</span>
+    <span>🔒</span><span>plugin, lecture seule</span>
+    <span><i class="av" style="--a:var(--acc);display:inline-block;opacity:1">L</i></span><span>agents qui l'ont chargée (clignote : en cours)</span>
+  </div>
+  <div class="tree" id="tree"></div>
+</div>
+
+<div id="live-v">
+  <div class="top"><span class="pill" id="state">aucune session</span><span id="models"></span><span class="sp"></span>
+    <button id="web" title="Ouvrir ce dashboard dans le navigateur (mis à jour en direct)">Navigateur ↗</button><button id="term" title="Aller au chat Claude Code">Chat Claude</button><button id="refresh" title="Rafraîchir">↻</button></div>
+  <div class="card" id="c-tok">
+    <div class="sub"><span title="Entrée + écriture en cache + sortie, sans le cache relu">Tokens de la session (hors cache relu)</span><span id="req"></span></div>
+    <div class="big" id="tok">0</div>
+    <div class="meter">
+      <div class="bar"><i id="ctx" style="width:0"></i></div>
+      <div class="split"><span>contexte lead <b id="ctxp">0%</b></span><span>sortie <b id="tout">0</b></span><span title="Tokens relus depuis le cache : facturés ≈ 10 % du prix normal">cache relu <b id="cache">0</b></span><span>coût <b id="cost">—</b></span></div>
+    </div>
+  </div>
+  <div class="cols">
+    <div class="main">
+      <div class="card">
+        <div class="sub"><span>Agents</span><span id="nag">0 actif</span></div>
+        <div id="agents"></div>
+        <div id="mail"></div>
+      </div>
+      <div class="card">
+        <div class="sub"><span>Plan (TodoWrite)</span><span id="pct"></span></div>
+        <div class="bar"><i id="pbar" style="width:0"></i></div>
+        <div id="tasks" style="margin-top:8px"></div>
+      </div>
+      <div class="card">
+        <div class="sub"><span>Limites du plan (abonnement)</span><span id="lim-at"></span></div>
+        <div id="limits"></div>
+      </div>
+    </div>
+    <div class="side">
+      <div class="card">
+        <div class="sub"><span>D'où vient le contexte (estimé)</span><span id="ocx" title="Ce que l'agent sélectionné a dans sa fenêtre maintenant, réparti par la taille du texte (≈ 3,5 caractères/token). Le total de sa carte cumule toutes ses requêtes : ce n'est pas la même mesure.">contexte du lead, estimé</span></div>
+        <div class="bar stack" id="stack"></div>
+        <div class="leg" id="leg"></div>
+        <div class="used" id="big" style="margin-top:8px" title="Appels d'outils dont la sortie pèse le plus dans le contexte (estimation)"></div>
+      </div>
+      <div class="card">
+        <div class="sub"><span>Routage des skills</span><span>hook UserPromptSubmit</span></div>
+        <div class="route" id="route"></div>
+      </div>
+      <div class="card">
+        <div class="sub"><span>Skills utilisées</span><span>appels</span></div>
+        <div class="used" id="used"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="tl-v"><div class="sub" id="tlh"></div><div class="ttabs" id="ttabs"></div><div class="ro" id="ro"></div><div class="tl" id="tl"></div></div>
+
+<div id="ed-v">
+  <div class="path" id="e-path"></div>
+  <label>name <small>minuscules, chiffres, tirets</small><input id="e-name"></label>
+  <label>description <small>en mode auto, c'est ce texte que Claude lit à chaque requête pour décider</small><textarea id="e-desc" rows="3"></textarea></label>
+  <fieldset><legend>Hiérarchie Vigie</legend>
+    <label>catégorie<select id="e-cat"></select></label>
+    <label>priorité<select id="e-prio"><option value="1">P1</option><option value="2">P2</option><option value="3">P3</option></select></label>
+    <label>mode<select id="e-mode"><option value="routee">routée (masquée, mots-clés)</option><option value="auto">auto (Claude décide)</option></select></label>
+    <label style="flex-basis:100%">mots-clés <small>séparés par des virgules</small><input id="e-kw"></label>
+    <div class="note" id="e-cost" style="flex-basis:100%;margin-bottom:8px"></div>
+  </fieldset>
+  <label>contenu<textarea id="e-body" rows="14"></textarea></label>
+  <fieldset id="e-files" class="files"></fieldset>
+  <div class="row" id="e-btns"></div>
+  <div class="row" style="margin-top:10px"><input id="e-prompt" style="flex:1" placeholder="Prompt d'essai : écris les tests e2e de la page panier"><button class="btn ghost" id="e-test">Tester le routage</button></div>
+  <div class="toast" id="e-toast"></div>
+</div>
+
+<script nonce="{{nonce}}">
+const vscode = acquireVsCodeApi();
+const VIEW = '{{view}}';
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = (n) => Math.round(n).toLocaleString('fr-FR');
+const kilo = (n) => (n >= 1000 ? (n / 1000).toLocaleString('fr-FR', { maximumFractionDigits: 1 }) + 'k' : String(n));
+// Tokens « neufs » : entrée + écriture en cache + sortie. Le cache relu (≈ 10 % du prix) est affiché à part.
+const sum = (t) => t.input + t.output + t.cacheWrite;
+const short = (m) => (String(m).match(/opus|sonnet|haiku|fable/) || [m])[0];
+const CTX = 200000, LIVE = 600000; // mêmes valeurs que extension.js
+const COLORS = ['--acc', '--acc2', '--c3', '--c1', '--c2', '--c4', '--warn', '--ok'];
+const ICON = { projet: '📁', utilisateur: '👤' };
+
+$('term').onclick = () => vscode.postMessage('terminal');
+$('web').onclick = () => vscode.postMessage('browser');
+$('refresh').onclick = () => vscode.postMessage('refresh');
+let pOpen = false; const evOpen = new Set(); // dépliés : survivent aux rafraîchissements
+$('route').onclick = (e) => { if (e.target.id === 'install') vscode.postMessage('install'); if (e.target.id === 'pmore') { pOpen = !pOpen; render(); } };
+$('tl').onclick = (e) => { const r = e.target.closest('.ev.pr'); if (!r || getSelection().toString()) return; const k = r.dataset.k; evOpen.has(k) ? evOpen.delete(k) : evOpen.add(k); r.classList.toggle('open'); };
+// Estimation du coût d'une skill dans la liste vue par Claude à chaque requête (nom + description), comme la maquette.
+const listCost = (k) => Math.round(((k.description || '').length + 40) / 3.5);
+let last = null, hov = { a: null, s: null }, focus = 'tous';
+$('tree').onclick = (e) => { if (e.target.id === 'classify') return vscode.postMessage({ classify: loose }); const n = e.target.closest('.node'); if (n && n.dataset.f) vscode.postMessage({ edit: n.dataset.n }); };
+// Survol croisé : skill → agents qui l'ont chargée (vue En direct), agent → ses skills (arbre). Relayé par l'extension.
+// Survol : on bascule la classe .lit au lieu de tout redessiner.
+const relight = () => {
+  document.querySelectorAll('.node').forEach((n) => n.classList.toggle('lit', hov.s === n.dataset.n || (!!hov.a && n.dataset.w.split('\n').includes(hov.a))));
+  document.querySelectorAll('.agent').forEach((n) => n.classList.toggle('lit', hov.a === n.dataset.a || (!!hov.s && n.dataset.k.split('\n').includes(hov.s))));
+};
+const hover = (h) => { if (h.a !== hov.a || h.s !== hov.s) { hov = h; vscode.postMessage({ hov: h }); relight(); } };
+$('tree').onmouseover = (e) => hover({ a: null, s: e.target.closest('.node')?.dataset.n || null });
+$('agents').onmouseover = (e) => hover({ a: e.target.closest('.agent')?.dataset.a || null, s: null });
+$('tree').onmouseleave = $('agents').onmouseleave = () => hover({ a: null, s: null });
+// pointerdown, pas click : un rendu (nouvel état reçu) entre appui et relâchement remplace la carte et le click se perd.
+$('agents').onpointerdown = (e) => { if (e.target.dataset.hide) return vscode.postMessage({ hide: e.target.dataset.hide }); const r = !e.button && e.target.closest('.agent'); if (r) { focus = focus === r.dataset.a ? 'tous' : r.dataset.a; vscode.postMessage({ focus }); render(); if (vscode.web && focus !== 'tous') $('tl-v').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } }; // 2e clic : désélectionne
+$('ttabs').onpointerdown = (e) => { const b = !e.button && e.target.closest('.ttab'); if (b) { focus = b.dataset.a; render(); } };
+const usd = (n) => (n < 0.01 ? '< 0,01' : n.toFixed(2).replace('.', ',')) + ' $';
+// Origines du contexte (estimées par la taille des pièces jointes du transcript), le reste = prompt système + outils.
+const OR = [['sys', 'Prompt système + outils', '--c1'], ['mem', 'CLAUDE.md / mémoire', '--c2'], ['mcp', 'MCP, agents, outils différés', '--c3'],
+  ['idx', 'Liste des skills', '--c4'], ['skill', 'Skills et hooks injectés', '--acc'], ['tool', "Sorties d'outils", '--warn'], ['conv', 'Messages et réponses', '--acc2']];
+
+// Agents en arbre (transcript.js mergeSessions) : chaque conversation est un lead suivi de ses sous-agents ; couleur, dernier outil, dernière skill.
+function agentsOf({ session: s, now }) {
+  if (!s) return [];
+  const list = s.agents.map((a) => ({ id: a.id, sid: a.sid, lead: !!a.lead, depth: a.depth || 0, parent: a.parent, name: a.description || a.id, models: a.models || [], tok: sum(a.totals), cost: a.cost, origin: a.origin, context: a.context, skills: a.skills || [], mtime: a.mtime, done: a.done, lastPrompt: a.lastPrompt }));
+  const names = Object.fromEntries(list.map((a) => [a.id, a.name]));
+  list.forEach((a, i) => {
+    a.up = names[a.parent] || '';
+    a.color = COLORS[i % COLORS.length];
+    a.run = !a.done && now - a.mtime < LIVE;
+    const evs = s.events.filter((e) => e.aid === a.id); // par id : deux sous-agents de même description restent séparés // événements triés du plus récent au plus ancien
+    a.last = evs[0];
+    // Skill en cours = chargée pendant le tour actuel (depuis le dernier prompt) d'un agent actif ; les plus anciennes restent juste « chargées ».
+    // shortcut: marge de 5 s car l'injection du routeur est horodatée juste avant le prompt.
+    const p0 = evs.find((e) => e.tool === 'prompt')?.t; const t0 = p0 ? Date.parse(p0) - 5000 : -Infinity; // Date.parse(0) = an 2000 en V8
+    a.cur = a.run ? evs.find((e) => e.tool === 'Skill' && Date.parse(e.t) >= t0)?.detail : null;
+  });
+  return list;
+}
+
+let loose = [];
+function renderSkills(d, agents) {
+  const closed = new Set([...document.querySelectorAll('.cat:not([open])')].map((x) => x.dataset.c));
+  const first = !document.querySelector('.cat');
+  const groups = Object.create(null), R = d.routing?.skills || {}, CAT = d.routing?.categories || {};
+  const hits = new Set(d.route?.hits || []);
+  // Socle : plugins qui injectent leur texte à chaque session (hook SessionStart), donc toujours dans le contexte sans appel Skill.
+  // Leurs skills sont rangées sous eux. À la demande : tout le reste, chargé à la demande (choisi par Claude ou routé par mots-clés).
+  const plugins = [...new Set(d.skills.map((k) => k.source).filter((x) => x?.startsWith('plugin ')).map((x) => x.slice(7)))];
+  const boot = (d.session?.boot || []).map((h) => ({ ...h, name: plugins.find((p) => (h.command + h.text).toLowerCase().includes(p.toLowerCase())) || h.command }));
+  const base = Object.fromEntries(boot.map((h) => ['⚡ ' + h.name, h]));
+  const key = (k) => (base['⚡ ' + k.source?.slice(7)] ? '⚡ ' + k.source.slice(7) : R[k.name] ? 'cat:' + R[k.name].cat : k.source);
+  Object.keys(base).forEach((g) => (groups[g] = []));
+  d.skills.forEach((k) => (groups[key(k)] = groups[key(k)] || []).push(k));
+  // Skills appelées mais introuvables sur le disque (intégrées à Claude Code).
+  agents.flatMap((a) => a.skills).filter((n, i, all) => all.indexOf(n) === i && !d.skills.some((k) => k.name === n))
+    .forEach((n) => (groups['intégrées'] = groups['intégrées'] || []).push({ name: n, source: 'intégrées' }));
+  // Catégories du routage en arbre de profondeur libre : l'id "web/seo/local" se range sous "web" puis "web/seo".
+  const catKeys = Object.keys(CAT), paths = new Set();
+  [...catKeys, ...Object.keys(groups).filter((g) => g.startsWith('cat:')).map((g) => g.slice(4))]
+    .forEach((id) => id.split('/').forEach((_, i, a) => paths.add(a.slice(0, i + 1).join('/'))));
+  const up = (p) => p.slice(0, Math.max(0, p.lastIndexOf('/')));
+  const pos = (p) => (catKeys.includes(p) ? catKeys.indexOf(p) : 1e9);
+  const kids = (p) => [...paths].filter((x) => up(x) === p && x !== p).sort((a, b) => pos(a) - pos(b) || a.localeCompare(b));
+  const all = (p) => (groups['cat:' + p] || []).concat(...kids(p).map(all));
+  // Socle, puis arbre des catégories, puis projet, utilisateur, plugins.
+  const rank = (g) => (base[g] ? -2 : g.startsWith('cat:') ? -1 : g === 'projet' ? 0 : g === 'utilisateur' ? 1 : 2);
+  const order = Object.keys(groups).filter((g) => !g.startsWith('cat:')).sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  const whoM = new Map(), who = (n) => whoM.get(n) || whoM.set(n, agents.filter((a) => a.skills.includes(n))).get(n); // mémoïsé : appelé dans le tri
+  const pr = (k) => R[k.name]?.prio || 9;
+  const group = (g, label = g.replace(/^(plugin|⚡) /, ''), own = groups[g], tot = own, sub = '', top = true) => {
+    const h = base[g];
+    const ks = own.sort((a, b) => pr(a) - pr(b) || !!who(b.name).length - !!who(a.name).length || a.name.localeCompare(b.name));
+    const used = tot.filter((k) => who(k.name).length).length, live = tot.filter((k) => agents.some((a) => a.cur === k.name)).length;
+    const open = first ? !h && (used > 0 || (top && rank(g) < 2)) : !closed.has(g);
+    const plugin = g.startsWith('plugin') || !!h;
+    // Pastilles des agents sur l'en-tête : on voit qui s'en sert même groupe replié.
+    const av = agents.filter((x) => tot.some((k) => x.skills.includes(k.name) || x.cur === k.name))
+      .map((x) => `<i class="av${tot.some((k) => x.cur === k.name) ? ' on' : ''}" style="--a:var(${x.color})" title="${esc(x.name)}">${esc((x.name[0] || '?').toUpperCase())}</i>`).join('');
+    const cat = rank(g) === -2 ? '⚡' : rank(g) < 0 ? '◆' : ICON[g] || (plugin ? '🔌' : '◇');
+    return `<details class="cat" data-c="${esc(g)}"${open ? ' open' : ''}><summary${h ? ` title="${esc(`hook SessionStart : ${h.command}\n\n${h.text}`)}"` : ''}><span class="chev">▸</span>${cat} ${esc(label)}` +
+      `${h ? `<span class="cnt l" style="margin-left:auto">≈ ${fmt(h.tok)} tok / session</span>` : live ? `<span class="cnt u">${live} en cours</span>` : used ? `<span class="cnt l" title="chargée(s) plus tôt dans la session, encore dans le contexte">${used} chargée${used > 1 ? 's' : ''}</span>` : ''}${av ? `<span class="who">${av}</span>` : ''}<span class="cnt"${used || h ? ' style="margin-left:0"' : ''}>${tot.length}</span></summary><ul>${sub}` +
+      ks.map((k) => {
+        const w = who(k.name), now = w.find((a) => a.cur === k.name), r = R[k.name], routed = r?.mode === 'routee';
+        const kw = (r?.keywords || []).map((x) => String(x).trim().toLowerCase()).filter(Boolean);
+        const lit = hov.s === k.name || (hov.a && w.some((a) => a.name === hov.a));
+        const core = h && k.name === `${h.name}:${h.name}`; // la skill qui porte le nom du plugin : ses règles sont celles injectées
+        return `<li class="node${w.length ? ' used' : ''}${now ? ' active' : ''}${lit ? ' lit' : ''}" data-n="${esc(k.name)}" data-w="${esc(w.map((a) => a.name).join('\n'))}" data-f="${esc(k.file || '')}" style="${now ? `--a:var(${now.color})` : ''}" title="${esc((k.file || 'intégrée à Claude Code') + (routed && !k.hidden ? '\n⚠ encore visible par Claude : ajouter disable-model-invocation: true dans SKILL.md' : ''))}">` +
+          `<div class="nl"><span class="mode">${routed ? '🔑' : core ? '⚡' : '✦'}</span><b>${esc(k.name.replace(/^[^:]+:/, ''))}</b>${plugin || k.source?.startsWith('plugin') ? '🔒' : ''}${routed && !k.hidden ? '⚠' : ''}` +
+          `<span class="who">${w.map((a) => `<i class="av${a.cur === k.name ? ' on' : ''}" style="--a:var(${a.color})" title="${esc(a.name)}">${esc((a.name[0] || '?').toUpperCase())}</i>`).join('')}</span>` +
+          `${r ? `<span class="p p${Math.min(3, r.prio || 3)}">P${esc(r.prio || 3)}</span>` : ''}</div>` +
+          `${core ? '<div class="kws"><em>règles injectées à chaque session</em></div>' : r ? `<div class="kws">${routed ? kw.map((x) => `<span class="${hits.has(x) ? 'hit' : ''}">${esc(x)}</span>`).join('') || '<em>aucun mot-clé : jamais chargée</em>' : '<em>choisie par Claude</em>'}</div>` : ''}</li>`;
+      }).join('') + '</ul></details>';
+  };
+  const node = (p, top) => group('cat:' + p, CAT[p] || p.split('/').pop(), groups['cat:' + p] || [], all(p),
+    kids(p).filter((x) => all(x).length).map((x) => `<li class="sub">${node(x, false)}</li>`).join(''), top);
+  // Hors socle et absentes de vigie-routing.json : rangées par provenance faute de catégorie.
+  loose = d.skills.filter((k) => !R[k.name] && !base['⚡ ' + k.source?.slice(7)]).map((k) => k.name);
+  const l1 = order.filter((g) => base[g]), l2 = kids('').filter((p) => all(p).length).map((p) => node(p, true)).concat(order.filter((g) => !base[g]).map((g) => group(g)));
+  $('tree').innerHTML = `<div class="root">◈ Claude <span class="cnt">${d.skills.length} skills</span></div>` +
+    (l1.length ? `<div class="lvl" title="Injecté à chaque session par un hook SessionStart">⚡ Toujours chargé</div>${l1.map((g) => group(g)).join('')}<div class="lvl">À la demande</div>` : '') +
+    (loose.length ? `<div class="loose">${loose.length} skill${loose.length > 1 ? 's' : ''} hors catégorie<button id="classify" title="Copie un prompt qui demande à Claude de les ranger dans vigie-routing.json, puis ouvre le chat">Classer avec Claude</button></div>` : '') + l2.join('');
+}
+
+// Messagerie entre agents (d.mail, absent = ancien backend). Récence calculée au rendu (pas de timer) ; les nouveaux messages clignotent une fois.
+let seenMail = null;
+function renderMail(d) {
+  const m = d.mail;
+  if (!m) { $('mail').innerHTML = ''; return; }
+  const ms = m.messages || [], at = (x) => Date.parse(x.t) || 0, key = (x) => `${x.t}|${x.from}|${x.to}`;
+  const last = {}; // dernier message par participant
+  ms.forEach((x) => [x.from, x.to].forEach((n) => { if (n && n !== 'tous') last[n] = Math.max(last[n] || 0, at(x)); }));
+  const ago = (t) => { const s = Math.max(0, Math.round((d.now - t) / 1000)); return s < 60 ? 'à l\'instant' : s < 3600 ? `il y a ${Math.round(s / 60)} min` : new Date(t).toTimeString().slice(0, 5); };
+  const fresh = (x) => seenMail && !seenMail.has(key(x));
+  $('mail').innerHTML = `<div class="mh">Messages entre agents${m.up ? '' : ' · boîte aux lettres arrêtée'}</div>` +
+    (m.up ? '' : '<div class="none">Le serveur de messagerie ne tourne pas (port ' + esc(m.port) + ').</div>') +
+    (ms.length ? `<div class="who">${Object.entries(last).map(([n, t]) => { const on = d.now - t < 12e4; return `<span class="${on ? 'act' : ''}" title="${on ? 'Actif il y a moins de 2 min' : 'Inactif'}">${esc(n)}${on ? '<span class="sr" style="position:absolute;left:-9999px"> (actif)</span>' : ''}</span>`; }).join('')}</div>` +
+      ms.slice(-20).reverse().map((x) => `<div class="msg${fresh(x) ? ' new' : ''}" title="${esc(`${x.from} → ${x.to} : ${x.text}`)}"><b>${esc(x.from)} → ${esc(x.to === 'tous' ? 'tous' : x.to)}</b><time>${esc(ago(at(x)))}</time><p>${esc(x.text)}</p></div>`).join('')
+      : (m.up ? '<div class="none">Aucun message. Les agents peuvent s\'écrire avec les outils MCP « vigie » : envoyer, lire, qui.</div>' : ''));
+  seenMail = new Set(ms.map(key));
+}
+
+function renderLive(d, agents) {
+  const s = d.session, t = s?.totals || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, total = sum(t);
+  const live = s && d.now - s.mtime < LIVE;
+  $('state').className = 'pill' + (live ? ' live' : '');
+  $('state').textContent = !s ? 'aucune session' : live ? 'session Claude Code' : 'session au repos';
+  $('models').innerHTML = (s?.models || []).map((m) => `<span class="pill">${esc(m)}</span>`).join(' ');
+  $('tok').textContent = fmt(total);
+  $('req').textContent = s ? `${s.sessions > 1 ? `${s.sessions} conversations · ` : ''}${s.requests} requêtes` : '';
+  const c = Math.min(100, ((s?.context || 0) / CTX) * 100);
+  $('ctx').style.width = c + '%';
+  $('ctxp').textContent = Math.round(c) + '%';
+  $('tout').textContent = fmt(t.output);
+  // shortcut: estimation (≈ 3,5 caractères/token) ; après une compaction les tailles cumulées dépassent le contexte, on les ramène à l'échelle.
+  // Agent sélectionné (clic sur sa carte) : sa propre fenêtre de contexte ; sinon le lead.
+  const sel = agents.find((a) => a.name === focus) || agents.filter((a) => a.lead).reduce((a, b) => (b.mtime > a.mtime ? b : a), agents[0]); // sinon le lead le plus récemment actif
+  const o = { ...(sel?.origin || {}) }, ctx = sel?.context || 0, known = Object.values(o).reduce((a, b) => a + b, 0);
+  if (known > ctx && known) for (const k in o) o[k] = (o[k] * ctx) / known;
+  o.sys = Math.max(0, ctx - Object.values(o).reduce((a, b) => a + b, 0));
+  $('ocx').textContent = `contexte actuel ${sel?.lead ? `du ${sel.name}` : `de ${sel?.name}`} ≈ ${fmt(ctx)} (${Math.round((ctx / CTX) * 100)} %)`;
+  $('stack').innerHTML = OR.map(([k, , v]) => `<i style="width:${ctx ? ((o[k] || 0) / ctx) * 100 : 0}%;background:var(${v})"></i>`).join('');
+  $('leg').innerHTML = OR.map(([k, l, v]) => `<div><i style="background:var(${v})"></i><span>${l}</span><span>≈ ${fmt(o[k] || 0)}</span><span>${ctx ? Math.round(((o[k] || 0) / ctx) * 100) : 0}%</span></div>`).join('');
+  $('big').innerHTML = (s?.events || []).filter((e) => e.tool !== 'texte' && e.tok > 0 && e.aid === sel?.id).sort((a, b) => b.tok - a.tok).slice(0, 5)
+    .map((e) => `<div title="${esc(`${e.agent} · ${e.tool}(${e.detail})`)}"><b style="font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(`${e.tool}(${e.detail})`)}</b><span>≈ ${kilo(e.tok)}</span></div>`).join('');
+  $('cache').textContent = `${fmt(t.cacheRead)}${total + t.cacheRead ? ` (${Math.round((t.cacheRead / (total + t.cacheRead)) * 100)} %)` : ''}`;
+  $('cost').textContent = s && (s.priced || s.cost) ? `≈ ${usd(s.cost)}${s.priced ? '' : ' (modèle inconnu exclu)'}` : '—';
+  $('cost').title = 'Équivalent tarif API Anthropic (pas la facture d\'un abonnement Claude)';
+
+  $('nag').textContent = agents.filter((a) => a.run).length + ' actif(s)';
+  $('agents').innerHTML = agents.map((a) => `<div class="agent${a.run ? ' run' : ''}${focus === a.name ? ' sel' : ''}${hov.a === a.name || (hov.s && a.skills.includes(hov.s)) ? ' lit' : ''}" data-a="${esc(a.name)}" data-k="${esc(a.skills.join('\n'))}" style="--a:var(${a.color});margin-left:${Math.min(a.depth, 4) * 18}px" title="${a.up ? `Sous-agent de ${esc(a.up)}. ` : ''}Clic : son terminal (Chronologie)"><span class="st"></span><b title="${esc(a.name)}">${a.depth ? '<span class="up">↳</span>' : ''}${esc(a.name)}</b>` +
+    `<span class="meta">${esc(a.models.map(short).join('/') || '?')} · <span title="Tokens cumulés sur toutes ses requêtes (hors cache relu), pas la taille de son contexte">${fmt(a.tok)} cumulés</span> · <span class="usd">${usd(a.cost || 0)}</span>${a.sid && !a.run && !vscode.web ? `<button class="hide" data-hide="${esc(a.sid)}" title="Masquer cette conversation et ses sous-agents (elle revient si elle reprend)" aria-label="Masquer ${esc(a.name)}">✕</button>` : ''}</span>` +
+    `<span class="now" title="${a.last ? esc(`${a.last.tool}(${a.last.detail})`) : ''}">${a.last ? esc(`${a.last.tool}(${a.last.detail})`) : 'pas encore lancé'}${a.run ? '' : ' · terminé'}</span>` +
+    `<div class="sks">${a.skills.length ? a.skills.map((k) => `<span class="${a.cur === k ? 'on' : ''}">${esc(k.replace(/^[^:]+:/, ''))}</span>`).join('') : '<em>aucune skill</em>'}</div></div>`).join('') || '<div class="empty">—</div>';
+
+  renderMail(d);
+
+  const todos = s?.todos || [], done = todos.filter((x) => x.status === 'completed').length;
+  $('pct').textContent = todos.length ? Math.round((done / todos.length) * 100) + ' %' : '';
+  $('pbar').style.width = todos.length ? (done / todos.length) * 100 + '%' : '0';
+  $('tasks').innerHTML = todos.map((x) => `<div class="task ${esc(x.status)}"><span class="b"></span>${esc(x.status === 'in_progress' && x.activeForm ? x.activeForm : x.content)}</div>`).join('') || '<div class="empty">Aucun plan dans cette session.</div>';
+
+  // rate_limits de la status line : { five_hour: { used_percentage, resets_at (s) }, seven_day: … } ; autres fenêtres affichées telles quelles.
+  const L = d.limits || {}, LN = { five_hour: 'Session (5 h)', seven_day: 'Semaine (7 j)', seven_day_opus: 'Semaine Opus', seven_day_sonnet: 'Semaine Sonnet' };
+  const left = (r) => { const ms = (typeof r === 'number' ? r * 1000 : Date.parse(r)) - d.now; if (!(ms > 0)) return ''; const h = Math.floor(ms / 36e5), m = Math.round((ms % 36e5) / 6e4); return `réinit. dans ${h >= 24 ? Math.floor(h / 24) + ' j ' + (h % 24) + ' h' : h ? h + ' h ' + m + ' min' : m + ' min'}`; };
+  const wins = Object.entries(L).filter(([, w]) => w && typeof w.used_percentage === 'number');
+  const age = L.at ? Math.max(0, Math.round((d.now - L.at) / 6e4)) : 0, old = age > 10;
+  // usage.json n'est écrit que par la status line, que seul Claude Code en terminal exécute (pas le panneau VS Code).
+  $('lim-at').textContent = L.at ? (old ? `⚠ figé depuis ${kilo(age)} min` : `relevé il y a ${kilo(age)} min`) : '';
+  $('lim-at').title = old ? 'Ces chiffres viennent de la status line, lancée seulement par Claude Code dans un terminal. Le panneau Claude Code de VS Code ne la lance pas : ils restent figés tant qu\'aucune session terminal ne répond.' : '';
+  $('limits').classList.toggle('lim-old', old);
+  $('limits').innerHTML = wins.map(([k, w]) => {
+    const r = left(w.resets_at), p = w.resets_at && !r ? 0 : Math.min(100, Math.max(0, w.used_percentage)); // fenêtre déjà réinitialisée : 0 % jusqu'au prochain relevé
+    return `<div class="lim${p >= 80 ? ' hi' : ''}"><div class="l1"><b>${esc(LN[k] || k.replace(/_/g, ' '))}</b><span class="pc">${Math.round(p)} %</span></div><div class="bar"><i style="width:${p}%"></i></div>` +
+      `<div class="rs">${r || (w.resets_at ? 'réinitialisée, en attente du prochain relevé' : '')}</div></div>`; }).join('')
+    || '<div class="empty">En attente de la prochaine réponse de Claude (abonnement Pro/Max requis).</div>';
+
+  const R = d.routing?.skills || {}, routed = d.skills.filter((k) => R[k.name]?.mode === 'routee');
+  const all = d.skills.reduce((a, k) => a + listCost(k), 0), vis = d.skills.filter((k) => !k.hidden).reduce((a, k) => a + listCost(k), 0);
+  // Routage de l'agent sélectionné : son dernier prompt. Le hook UserPromptSubmit ne voit que les prompts du lead.
+  const lead = !sel || sel.lead, P = sel ? sel.lastPrompt : s?.lastPrompt, rt = (sel ? d.routes?.[sel.id] : d.route) || { hits: [], ids: [] };
+  $('route').innerHTML = !d.routing || !d.hooked
+    ? `<div class="empty">${!d.routing ? 'Pas de vigie-routing.json (~/.claude ou projet).' : 'Hook non installé.'} Le routeur charge une skill quand un mot-clé est dans le prompt.</div><button id="install">Installer le routeur</button>`
+    : `<div><span>${lead ? 'dernier prompt' : `prompt reçu par ${esc(sel.name)}`}</span><b class="${pOpen ? 'full' : ''}">${esc(pOpen ? P : (P || '—').slice(0, 40))}</b>${(P || '').length > 40 ? `<button class="more" id="pmore">${pOpen ? 'voir moins' : 'voir plus'}</button>` : ''}</div>` +
+      `<div><span>mots-clés trouvés${lead ? '' : ' (simulation)'}</span><b title="${esc(rt.hits.join(', '))}">${esc(rt.hits.join(', ') || '—')}</b></div>` +
+      (lead ? `<div><span>injectées</span><b class="in" title="${esc(rt.ids.join(' › '))}">${esc(rt.ids.join(' › ') || '—')}</b></div>`
+        : `<div><span>injectées</span><b title="Le hook UserPromptSubmit ne s'exécute que sur les prompts du lead ; ce qui précède montre ce qu'il aurait routé">aucune : hook réservé au lead${rt.ids.length ? ` (aurait routé ${esc(rt.ids.join(' › '))})` : ''}</b></div>`) +
+      `<div><span>routées / masquées</span><b>${routed.length} / ${d.skills.filter((k) => k.hidden).length} sur ${d.skills.length}</b></div>` +
+      `<div><span>liste des skills / requête</span><b class="gain" title="Liste des skills visible par Claude à chaque requête">≈ ${fmt(vis)} au lieu de ${fmt(all)} tok${all ? ` (−${Math.round((1 - vis / all) * 100)} %)` : ''}</b></div>`;
+
+  const calls = {};
+  (s?.events || []).filter((e) => e.tool === 'Skill').forEach((e) => { const c = (calls[e.detail] = calls[e.detail] || { n: 0, tok: 0 }); c.n++; c.tok += e.tok || 0; });
+  $('used').innerHTML = Object.entries(calls).sort((a, b) => b[1].n - a[1].n).map(([k, c]) => `<div>${esc(k)}<span>${c.n}× · ≈ ${kilo(c.tok)}</span></div>`).join('') || '<div><span>aucune pour l\'instant</span></div>';
+}
+
+// Terminal par agent : onglet « tous » = chronologie des outils ; un agent = son transcript (outils + texte), en lecture seule.
+function renderTimeline(d, agents) {
+  const color = Object.fromEntries(agents.map((a) => [a.name, a.color]));
+  if (focus !== 'tous' && !color[focus]) focus = 'tous';
+  $('ttabs').innerHTML = [{ name: 'tous' }, ...agents].map((a) => `<button class="ttab${a.name === focus ? ' on' : ''}" data-a="${esc(a.name)}" style="${a.color ? `--a:var(${a.color})` : ''}">${esc(a.name.length > 24 ? a.name.slice(0, 23) + '…' : a.name)}${a.run ? ' ●' : ''}</button>`).join('');
+  $('ro').textContent = focus === 'tous' ? '' : agents.find((a) => a.name === focus)?.lead ? 'Session principale : pour lui écrire, utilisez le chat Claude Code.' : 'Sous-agent : transcript en direct, lecture seule.';
+  // « tous » : le plus récent en haut ; un agent : se lit comme un terminal, de haut en bas.
+  // shortcut: 500 derniers événements affichés, ajouter une pagination si l'historique complet devient utile.
+  const evs = (d.session?.events || []).filter((e) => (focus === 'tous' ? e.tool !== 'texte' : e.agent === focus)).slice(0, 500);
+  if (focus !== 'tous') evs.reverse();
+  const sc = vscode.web ? $('tl') : document.scrollingElement; // navigateur : la chronologie défile dans son cadre
+  const atEnd = sc.clientHeight + sc.scrollTop >= sc.scrollHeight - 40; // ne suit le bas que si on y était
+  $('tl').innerHTML = evs.map((e) => `<div class="ev${e.tool === 'texte' ? ' txt' : ''}${e.tool === 'prompt' ? ` pr${evOpen.has(e.t + e.agent) ? ' open' : ''}" data-k="${esc(e.t + e.agent)}" title="Clic : afficher / replier le prompt complet` : ''}"><span class="tm">${esc(e.t ? new Date(e.t).toTimeString().slice(0, 8) : '')}</span>` +
+    `<span class="ag" style="color:var(${color[e.agent] || '--acc2'})">${esc(e.agent)}</span><span class="dt">${e.tool === 'texte' ? '' : `<span class="tag">${esc(e.tool)}${e.via ? ' 🔑' : ''}</span> `}${esc(e.detail)}</span>${e.tok ? `<span class="tm" title="tokens estimés (taille du texte)">+${kilo(e.tok)}</span>` : ''}</div>`).join('') || '<div class="empty">Aucun outil appelé pour l\'instant.</div>';
+  if (focus !== 'tous' && atEnd) sc.scrollTop = sc.scrollHeight;
+}
+
+// Éditeur de skill : formulaire rempli par l'extension, revalidé par elle à l'enregistrement.
+let ed = null;
+const form = () => ({ name: $('e-name').value.trim(), description: $('e-desc').value, cat: $('e-cat').value, prio: $('e-prio').value,
+  mode: $('e-mode').value, keywords: $('e-kw').value, body: $('e-body').value });
+const toast = (t, err) => { $('e-toast').textContent = t; $('e-toast').className = 'toast' + (err ? ' err' : ''); };
+const listCostTxt = () => ($('e-mode').value === 'auto'
+  ? `Visible dans la liste : ≈ ${listCost({ description: $('e-desc').value })} tokens à chaque requête.`
+  : 'Masquée (disable-model-invocation) : 0 token tant qu\'aucun mot-clé ne correspond, puis le contenu est injecté par le hook.');
+function renderEditor(k) {
+  ed = k;
+  $('e-path').textContent = k.isNew ? '.claude/skills/<nom>/SKILL.md' : k.file;
+  $('e-cat').innerHTML = Object.entries(k.categories).map(([c, l]) => `<option value="${esc(c)}">${esc(c.split('/').map((seg, i, a) => k.categories[a.slice(0, i + 1).join('/')] || seg).join(' › '))}</option>`).join('');
+  // .value plutôt qu'innerHTML : le texte peut contenir des guillemets
+  $('e-name').value = k.name; $('e-name').readOnly = !k.isNew;
+  $('e-desc').value = k.description; $('e-body').value = k.body;
+  $('e-cat').value = k.routing.cat; $('e-prio').value = String(k.routing.prio || 2); $('e-mode').value = k.routing.mode || 'auto';
+  $('e-kw').value = (k.routing.keywords || []).join(', ');
+  const x = k.extra || [];
+  // Groupés par dossier : « briefs/ » une fois, puis les noms en pastilles.
+  const dirs = {}; x.forEach((f) => { const i = f.lastIndexOf('/'); (dirs[i < 0 ? '' : f.slice(0, i + 1)] ||= []).push(f); });
+  $('e-files').innerHTML = x.length ? `<legend>Fichiers joints · ${x.length} <small>lus par Claude quand SKILL.md y renvoie</small></legend>` +
+    Object.entries(dirs).map(([d, fs]) => `<div class="fr"><span class="fd">${esc(d || './')}</span><span class="fl">` +
+      fs.map((f) => `<a href="#" data-x="${esc(f)}" title="Ouvrir ${esc(f)}">${esc(f.slice(d.length))}</a>`).join('') + '</span></div>').join('') : '';
+  ['e-desc', 'e-kw', 'e-body'].forEach((f) => ($(f).readOnly = k.readonly));
+  ['e-cat', 'e-prio', 'e-mode'].forEach((f) => ($(f).disabled = k.readonly));
+  $('e-btns').innerHTML = (k.readonly
+    ? '<button class="btn" id="e-copy">Copier dans le projet pour la modifier</button><span class="note">Une skill de plugin est écrasée à chaque mise à jour.</span>'
+    : '<button class="btn" id="e-save">Enregistrer</button>') + (k.isNew ? '' : '<button class="btn ghost" id="e-raw">Ouvrir SKILL.md brut</button>');
+  $('e-cost').textContent = listCostTxt();
+  toast('');
+}
+$('e-mode').onchange = $('e-desc').oninput = () => ($('e-cost').textContent = listCostTxt());
+$('ed-v').onclick = (e) => {
+  const id = e.target.id;
+  if (id === 'e-save') vscode.postMessage({ save: form() });
+  if (id === 'e-copy') vscode.postMessage({ copy: ed.name });
+  if (id === 'e-raw') vscode.postMessage({ raw: ed.name });
+  if (e.target.dataset.x) { e.preventDefault(); vscode.postMessage({ extra: [ed.name, e.target.dataset.x] }); }
+  if (id === 'e-test') {
+    const prompt = $('e-prompt').value.trim() || $('e-prompt').placeholder.replace(/^.*?: /, '');
+    vscode.postMessage({ test: { ...form(), prompt } });
+  }
+};
+function renderTested(r) {
+  toast(r.ids.length
+    ? `« ${r.prompt} »\nmots-clés : ${r.hits.join(', ')}\nLe routeur injecterait :\n` + r.ids.map((x) => `  ${r.cfg[x].cat} › ${x} (P${r.cfg[x].prio})`).join('\n')
+    : `« ${r.prompt} »\nAucune skill routée ne correspond : seules les skills auto restent disponibles.`);
+}
+
+function render() {
+  if (!last) return;
+  const ags = agentsOf(last);
+  if (vscode.web) { $('agents').closest('.card').after($('tl-v')); } // historique de l'agent cliqué, sous Agents
+  (vscode.web ? ['live', 'timeline', 'skills'] : [VIEW]).forEach((v) => ({ skills: renderSkills, live: renderLive, timeline: renderTimeline })[v]?.(last, ags));
+  document.body.classList.toggle('foc', vscode.web && focus !== 'tous');
+  if (vscode.web) $('tlh').innerHTML = `<span>Historique · <b style="color:var(${ags.find((a) => a.name === focus)?.color || '--txt'})">${esc(focus)}</b></span><span>re-cliquer sur l'agent pour fermer</span>`;
+}
+window.addEventListener('message', (e) => {
+  const d = e.data;
+  if (!d || typeof d !== 'object') return;
+  if (d.editor) return renderEditor(d.editor);
+  if (d.toast !== undefined) return toast(d.toast, d.error);
+  if (d.tested) return renderTested(d.tested);
+  if (d.ui) { if (d.ui.hov) { hov = d.ui.hov; relight(); } if (d.ui.focus) { focus = d.ui.focus; render(); } return; }
+  last = d;
+  render();
+});
+vscode.postMessage('ready');
+</script>
+</body>
+</html>

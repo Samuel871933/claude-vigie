@@ -1,0 +1,1 @@
+{"type":"assistant","message":{"id":"a1","model":"claude-b","usage":{"input_tokens":7,"output_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"content":[{"type":"tool_use","name":"Skill","input":{"skill":"bar"}}]}}

@@ -1,0 +1,100 @@
+// Routeur de skills Vigie. Config : ~/.claude/vigie-routing.json (globale) complétée par <projet>/.claude/vigie-routing.json (le projet gagne).
+//   { "categories": { "dev": "développement" },
+//     "skills": { "api-design": { "cat": "dev", "prio": 1, "mode": "routee", "keywords": ["endpoint", "api"] } } }
+// mode « routee » : la skill est injectée par le hook UserPromptSubmit quand un mot-clé est dans le prompt
+// (à combiner avec `disable-model-invocation: true` dans SKILL.md pour la retirer de la liste vue par Claude).
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { listSkills } = require('./transcript');
+
+const MAX_CONTEXT = 9000; // au-delà de 10 000 caractères, Claude Code écrit le contexte dans un fichier (SPIKE §3)
+const configFile = (dir) => path.join(dir, '.claude', 'vigie-routing.json'); // dir = projet, ou home pour la config globale
+
+// Un fichier : null s'il manque ou est illisible.
+function readRouting(file) {
+  try {
+    const c = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return { categories: c.categories || {}, skills: c.skills || {} };
+  } catch { return null; }
+}
+
+// Globale + projet, le projet l'emporte skill par skill ; null si aucun des deux.
+function loadRouting(cwd, home = os.homedir()) {
+  const g = readRouting(configFile(home)), p = cwd && path.resolve(cwd) !== path.resolve(home) ? readRouting(configFile(cwd)) : null;
+  if (!g && !p) return null;
+  return { categories: { ...g?.categories, ...p?.categories }, skills: { ...g?.skills, ...p?.skills } };
+}
+
+const kws = (k) => (k.keywords || []).map((w) => String(w).trim().toLowerCase()).filter(Boolean);
+
+// Mot-clé en début de mot : « test » trouve « tests », mais « ui » ne trouve pas « puis ».
+const hit = (p, w) => new RegExp(`(^|[^\\p{L}\\p{N}_])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'u').test(p);
+
+// Skills routées dont un mot-clé est dans le prompt, par priorité ; une seule par catégorie, 2 au maximum.
+function route(cfg, prompt) {
+  const p = String(prompt || '').toLowerCase();
+  const hits = new Set();
+  const found = Object.entries(cfg?.skills || {}).filter(([, k]) => {
+    if (k.mode !== 'routee') return false;
+    const w = kws(k).filter((x) => hit(p, x));
+    w.forEach((x) => hits.add(x));
+    return w.length > 0;
+  }).sort((a, b) => (a[1].prio || 3) - (b[1].prio || 3));
+  const seen = new Set();
+  const ids = found.filter(([, k]) => !seen.has(k.cat) && seen.add(k.cat)).slice(0, 2).map(([id]) => id);
+  return { ids, hits: [...hits] };
+}
+
+const body = (file) => fs.readFileSync(file, 'utf8').replace(/^---\n[\s\S]*?\n---\n?/, '').trim();
+
+// Texte injecté : contenu des SKILL.md retenus, tronqué au budget.
+function context(cfg, prompt, home, cwd) {
+  const { ids } = route(cfg, prompt);
+  if (!ids.length) return '';
+  const all = listSkills(home, cwd);
+  const parts = ids.map((id) => {
+    const k = all.find((s) => s.name === id);
+    // Chaque skill garde sa balise fermante (sinon Vigie ne la reconnaît plus dans le transcript) : on coupe le corps, pas le bloc.
+    if (!k) return '';
+    // Trop longue : début + chemin du fichier, pour que Claude lise la suite au lieu d'agir sur une skill coupée.
+    const b = body(k.file), max = Math.floor(MAX_CONTEXT / ids.length) - 250 - k.file.length - 80;
+    const txt = b.length <= max ? b : `${b.slice(0, max)}\n[… skill coupée : lis la suite dans ${k.file} avant d'agir]`;
+    return `<skill name="${id}" source="vigie-routing">\n${txt}\n</skill>`;
+  }).filter(Boolean);
+  const txt = parts.length ? `Skills chargées par le routeur Vigie (mots-clés du prompt) :\n${parts.join('\n')}` : '';
+  return txt.length > MAX_CONTEXT ? txt.slice(0, MAX_CONTEXT) + '\n[… tronqué]' : txt;
+}
+
+module.exports = { loadRouting, readRouting, route, context, configFile, kws };
+
+// Réponse du hook selon l'événement ; null = rien à ajouter.
+// UserPromptSubmit : { prompt } → additionalContext.
+// PreToolUse sur Agent/Task (sous-agent, qui n'a pas de UserPromptSubmit) : skills ajoutées à son prompt.
+// updatedInput remplace toute l'entrée : on renvoie tous les champs (SPIKE §2).
+function hook(input, home) {
+  const { hook_event_name: ev, cwd } = input;
+  if (ev === 'PreToolUse') {
+    const ti = input.tool_input || {};
+    const txt = /^(Agent|Task)$/.test(input.tool_name) && context(loadRouting(cwd, home), ti.prompt, home, cwd);
+    return txt ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { ...ti, prompt: `${ti.prompt}\n\n${txt}` } } } : null;
+  }
+  // Comptes rendus de sous-agents et notifications de tâches passent aussi par UserPromptSubmit : ce ne sont pas des prompts de l'utilisateur.
+  if (/<(agent-message|task-notification)[\s>]/.test(String(input.prompt || ''))) return null;
+  const txt = context(loadRouting(cwd, home), input.prompt, home, cwd);
+  return txt ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: txt } } : null;
+}
+
+module.exports.hook = hook;
+
+// Hook Claude Code : stdin JSON → stdout JSON. Ne bloque jamais le prompt ni l'outil.
+if (require.main === module) {
+  let raw = '';
+  process.stdin.on('data', (c) => (raw += c)).on('end', () => {
+    try {
+      const out = hook(JSON.parse(raw), os.homedir());
+      if (out) process.stdout.write(JSON.stringify(out));
+    } catch (e) { process.stderr.write('vigie router: ' + e.message + '\n'); }
+    process.exit(0);
+  });
+}

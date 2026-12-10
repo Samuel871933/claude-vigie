@@ -1,0 +1,6 @@
+{"type":"user","sessionId":"s1","message":{"role":"user","content":"hi"}}
+{"type":"assistant","sessionId":"s1","message":{"id":"m1","model":"claude-a","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":100,"cache_creation_input_tokens":20},"content":[{"type":"tool_use","name":"Skill","input":{"skill":"foo"}}]}}
+{"type":"assistant","sessionId":"s1","message":{"id":"m1","model":"claude-a","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":100,"cache_creation_input_tokens":20},"content":[{"type":"tool_use","name":"TodoWrite","input":{"todos":[{"content":"a","status":"pending"}]}}]}}
+{not json
+{"type":"assistant","sessionId":"s1","message":{"id":"m2","model":"claude-b","usage":{"input_tokens":1,"output_tokens":2,"cache_read_input_tokens":3,"cache_creation_input_tokens":4},"content":[]}}
+{"type":"attachment","attachment":{"type":"hook_success","hookEvent":"SessionStart","hookName":"SessionStart:startup","command":"Loading ponytail mode...","content":"PONYTAIL MODE ACTIVE"}}

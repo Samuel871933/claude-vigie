@@ -1,0 +1,4 @@
+test/**
+**/.swarmod/**
+**/*.md
+!README.md

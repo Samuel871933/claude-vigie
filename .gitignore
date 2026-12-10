@@ -1,0 +1,10 @@
+# Local à chaque poste
+.swarmod/
+.claude/
+node_modules/
+*.vsix
+.DS_Store
+
+# Notes de travail : seuls les README sont publiés
+*.md
+!README.md

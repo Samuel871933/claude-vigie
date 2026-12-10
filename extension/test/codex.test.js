@@ -1,0 +1,69 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { findCodexSessions, parseCodex } = require('../src/codex');
+const { mergeSessions } = require('../src/transcript');
+
+const line = (timestamp, type, payload) => JSON.stringify({ timestamp, type, payload });
+const tc = (t, i, c, o, last) => line(t, 'event_msg', { type: 'token_count', info: { total_token_usage: { input_tokens: i, cached_input_tokens: c, cache_write_input_tokens: 0, output_tokens: o, total_tokens: i + o }, last_token_usage: { input_tokens: last } } });
+const rollout = (cwd, id) => [
+  line('2026-01-01T10:00:00Z', 'session_meta', { id, timestamp: '2026-01-01T10:00:00Z', cwd }),
+  line('2026-01-01T10:00:01Z', 'turn_context', { model: 'gpt-x' }),
+  line('2026-01-01T10:00:01Z', 'event_msg', { type: 'task_started' }),
+  line('2026-01-01T10:00:02Z', 'event_msg', { type: 'user_message', message: 'fais le truc' }),
+  'pas du json',
+  line('2026-01-01T10:00:03Z', 'response_item', { type: 'function_call', name: 'exec_command', arguments: '{"cmd":"ls -la"}', call_id: 'c1' }),
+  line('2026-01-01T10:00:04Z', 'response_item', { type: 'function_call_output', call_id: 'c1', output: 'x'.repeat(70) }),
+  tc('2026-01-01T10:00:04Z', 1000, 400, 50, 1000),
+  line('2026-01-01T10:00:05Z', 'event_msg', { type: 'agent_message', message: 'fini' }),
+  tc('2026-01-01T10:00:06Z', 2200, 1500, 120, 1200), // cumulatif : seul le dernier compte
+  line('2026-01-01T10:00:07Z', 'event_msg', { type: 'task_complete' }),
+].join('\n');
+
+test('codex: filtrage par cwd, totaux cumulatifs, modèle, outil, done', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'vigie-cx-'));
+  const d = path.join(home, '.codex', 'sessions', '2026', '01', '01');
+  fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, 'rollout-a.jsonl'), rollout('/p/a', 'sa'));
+  fs.writeFileSync(path.join(d, 'rollout-b.jsonl'), rollout('/p/b', 'sb'));
+  fs.writeFileSync(path.join(d, 'rollout-c.jsonl'), 'illisible');
+  const found = findCodexSessions(home, '/p/a', 60000);
+  assert.deepEqual(found, [path.join(d, 'rollout-a.jsonl')]);
+  assert.deepEqual(findCodexSessions(home, '/p/a', 0), []); // trop ancien pour la fenêtre
+  const s = parseCodex(found[0]);
+  assert.equal(s.sessionId, 'sa');
+  assert.deepEqual(s.totals, { input: 700, output: 120, cacheRead: 1500, cacheWrite: 0 });
+  assert.deepEqual(s.leadModels, ['gpt-x']);
+  assert.equal(s.priced, false); // modèle inconnu
+  assert.equal(s.lastPrompt, 'fais le truc');
+  assert.equal(s.context, 1200);
+  assert.equal(s.done, true);
+  const ev = s.events.find((e) => e.tool === 'exec_command');
+  assert.equal(ev.detail, 'ls -la');
+  assert.ok(ev.tok >= 20); // sa sortie est comptée
+  assert.ok(s.events.some((e) => e.tool === 'prompt') && s.events.some((e) => e.tool === 'texte'));
+  assert.deepEqual(parseCodex(path.join(home, 'absent.jsonl')).totals, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+});
+
+test('mergeSessions: Claude + Codex nommés lead et codex', () => {
+  const base = { totals: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, byModel: {}, agents: [], skills: [], leadSkills: [], leadModels: [], leadCost: 0, boot: [], todos: [], requests: 1, context: 0, lastPrompt: '', done: true, cost: 0, priced: true, origin: {}, events: [] };
+  const m = mergeSessions([{ ...base, sessionId: 'c', start: '1', mtime: 1 }, { ...base, kind: 'codex', sessionId: 'x', start: '2', mtime: 2 }]);
+  assert.deepEqual(m.agents.map((a) => a.description), ['lead', 'codex']);
+  assert.equal(m.sessionId, 'c'); // l'invite principal reste celui de Claude
+  assert.equal(m.totals.input, 2);
+});
+
+test('codex: un sous-agent (fork) est rangé sous son parent, pas en conversation', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'vigie-cxsub-'));
+  const child = [line('2026-01-01T10:01:00Z', 'session_meta', { id: 'kid', parent_thread_id: 'sa', agent_nickname: 'Dalton', cwd: '/p/a' }),
+    rollout('/p/a', 'sa')].join('\n'); // le fork recopie l'historique du parent, sa session_meta comprise
+  fs.writeFileSync(path.join(d, 'p.jsonl'), rollout('/p/a', 'sa'));
+  fs.writeFileSync(path.join(d, 'k.jsonl'), child);
+  const k = parseCodex(path.join(d, 'k.jsonl'));
+  assert.equal(k.sessionId, 'kid');
+  const m = mergeSessions([{ ...parseCodex(path.join(d, 'p.jsonl')), mtime: 1 }, { ...k, mtime: 2 }]);
+  assert.deepEqual(m.agents.map((a) => [a.description, a.depth, a.parent]), [['codex', 0, undefined], ['Dalton', 1, 'lead:sa']]);
+  assert.equal(m.requests, 4);
+});

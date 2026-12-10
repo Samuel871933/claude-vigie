@@ -1,0 +1,142 @@
+{
+  "name": "vigie",
+  "displayName": "Vigie",
+  "version": "0.1.0",
+  "publisher": "Samuel871933",
+  "description": "Voir en direct ce que Claude Code consomme : tokens, agents, skills chargées, et router les skills par mots-clés.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Samuel871933/claude-vigie.git"
+  },
+  "homepage": "https://github.com/Samuel871933/claude-vigie#readme",
+  "bugs": {
+    "url": "https://github.com/Samuel871933/claude-vigie/issues"
+  },
+  "icon": "media/icon.png",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "main": "./src/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "vigie",
+          "title": "Vigie",
+          "icon": "media/eye.svg"
+        }
+      ],
+      "panel": [
+        {
+          "id": "vigie-timeline",
+          "title": "Chronologie",
+          "icon": "media/eye.svg"
+        }
+      ]
+    },
+    "views": {
+      "vigie": [
+        {
+          "type": "webview",
+          "id": "vigie.skills",
+          "name": "Skills"
+        },
+        {
+          "type": "webview",
+          "id": "vigie.liveSide",
+          "name": "En direct",
+          "visibility": "collapsed"
+        }
+      ],
+      "vigie-timeline": [
+        {
+          "type": "webview",
+          "id": "vigie.timeline",
+          "name": "Chronologie"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "vigie.open",
+        "title": "Vigie: Ouvrir le mode Vigie",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "vigie.openLive",
+        "title": "Vigie: En direct dans l'éditeur",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "vigie.openBrowser",
+        "title": "Vigie: Ouvrir le dashboard dans le navigateur",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "vigie.installRouter",
+        "title": "Vigie: Installer le routeur de skills"
+      },
+      {
+        "command": "vigie.installLimits",
+        "title": "Vigie: Suivre les limites du plan"
+      },
+      {
+        "command": "vigie.uninstall",
+        "title": "Vigie: Retirer le routeur et la status line"
+      },
+      {
+        "command": "vigie.newSkill",
+        "title": "Vigie: Nouvelle skill",
+        "icon": "$(add)"
+      },
+      {
+        "command": "vigie.refresh",
+        "title": "Vigie: Rafraîchir",
+        "icon": "$(refresh)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "vigie.openLive",
+          "when": "view == vigie.liveSide",
+          "group": "navigation"
+        },
+        {
+          "command": "vigie.openBrowser",
+          "when": "view == vigie.liveSide",
+          "group": "navigation"
+        },
+        {
+          "command": "vigie.open",
+          "when": "view == vigie.skills",
+          "group": "navigation"
+        },
+        {
+          "command": "vigie.newSkill",
+          "when": "view == vigie.skills",
+          "group": "navigation"
+        },
+        {
+          "command": "vigie.refresh",
+          "when": "view == vigie.skills",
+          "group": "navigation"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "test": "node --test",
+    "vscode:uninstall": "node ./src/uninstall.js"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Vigie lit et écrit des fichiers du projet (.claude/)."
+    }
+  }
+}

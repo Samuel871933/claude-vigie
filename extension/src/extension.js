@@ -1,0 +1,438 @@
+const vscode = require('vscode');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const http = require('http');
+const { parseCodex, findCodexSessions } = require('./codex');
+const { parseSession, mergeSessions, findSessions, projectDir, listSkills } = require('./transcript');
+const { loadRouting, readRouting, route, configFile } = require('./router');
+const skillfile = require('./skillfile');
+const mailbox = require('./mailbox');
+const { fetchUsage } = require('./usage');
+
+const projectsDir = path.join(os.homedir(), '.claude', 'projects');
+const fmt = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n));
+// Tokens « neufs » : entrée + écriture en cache + sortie. Le cache relu (≈ 10 % du prix) est affiché à part.
+const sum = (t) => t.input + t.output + t.cacheWrite;
+// shortcut: fenêtre de contexte supposée à 200k, à lire depuis le modèle si une variante 1M est utilisée.
+const CTX = 200000;
+const LIVE = 600000; // actif = tour non terminé et fichier modifié il y a moins de 10 min (un outil long n'écrit rien)
+const busy = (x) => !!x && !x.done && Date.now() - x.mtime < LIVE;
+
+// Trois vues webview : Skills (barre latérale), En direct (barre secondaire), Chronologie (panneau).
+const VIEWS = { 'vigie.skills': 'skills', 'vigie.liveSide': 'live', 'vigie.timeline': 'timeline' };
+
+function activate(ctx) {
+  const bar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left);
+  bar.command = 'vigie.open';
+  const cwd = () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  const views = new Set();
+  const DEFAULT_CATS = { dev: 'développement', tests: 'tests', docs: 'documentation', qualite: 'qualité', front: 'front' };
+  let session = null, skills = [], routing = null, hooked = false, mailUp = false, mailServer = null, mailWatcher = null, limits = null, terminal = null, watcher, cxWatcher, timer;
+
+  const data = () => ({ project: cwd(), session, skills, routing, hooked, limits, route: route(routing, session?.lastPrompt),
+    routes: Object.fromEntries((session?.agents || []).map((a) => [a.id, route(routing, a.lastPrompt)])), now: Date.now(),
+    mail: { port: mailbox.PORT, up: mailUp, messages: mailbox.recent(os.homedir(), 100) } });
+  const post = () => { const d = data(); views.forEach((v) => v.webview.postMessage(d)); if (clients.size) { const m = `data: ${JSON.stringify(d)}\n\n`; clients.forEach((c) => c.write(m)); } };
+  // Écriture atomique (tmp + rename) : un plantage en cours d'écriture ne doit jamais tronquer settings.json.
+  // realpath : un settings.json symlinké (dotfiles) reste un lien, on écrit sa cible.
+  const writeJson = (f, o) => { guard(f); try { f = fs.realpathSync(f); } catch { /* pas encore créé */ } skillfile.atomic(f, JSON.stringify(o, null, 2) + '\n'); };
+  // Fichier d'un projet (dépôt cloné, non fiable) : il doit rester dans le projet une fois les liens symboliques résolus.
+  // ~/.claude est à l'utilisateur : ses liens (dotfiles) sont suivis.
+  const guard = (f) => {
+    if (f.startsWith(path.join(os.homedir(), '.claude') + path.sep)) return;
+    let d = f; while (!fs.existsSync(d)) d = path.dirname(d);
+    const r = fs.realpathSync(d), root = fs.realpathSync(cwd());
+    if (r !== root && !r.startsWith(root + path.sep)) throw new Error(`Vigie : ${f} pointe hors du projet (lien symbolique), rien écrit.`);
+  };
+  // Empreinte du transcript principal + sous-agents : on ne réanalyse que si l'un d'eux a changé.
+  const stamp = (f) => {
+    let k = `${f}:${fs.statSync(f).mtimeMs}`;
+    const d = path.join(f.replace(/\.jsonl$/, ''), 'subagents');
+    try { for (const n of fs.readdirSync(d)) k += `|${n}:${fs.statSync(path.join(d, n)).mtimeMs}`; } catch { /* pas de sous-agents */ }
+    return k;
+  };
+  let parsed = new Map(); // empreinte d'un fichier → session analysée : seul le transcript modifié est relu
+  let lastStamp = '', disposed = false, apiLimits = null, turns = null, asking = false, lastAsk = 0;
+  const hidden = new Map(); // sessionId → heure du masquage ; la conversation revient dès qu'elle écrit de nouveau
+
+  // fs.watch récursif (Linux : Node >= 20) pour couvrir les sous-agents. Le dossier n'existe qu'après
+  // la première session Claude du projet : on réessaie à chaque rafraîchissement.
+  function ensureWatch() {
+    if (disposed || watcher || !cwd()) return;
+    try { watcher = fs.watch(projectDir(projectsDir, cwd()), { recursive: true }, later); watcher.on('error', () => { watcher.close(); watcher = null; }); } catch { /* pas encore de session */ }
+  }
+
+  // Codex : dossier global (pas par projet), surveillé s'il existe.
+  function ensureCodexWatch() {
+    if (disposed || cxWatcher) return;
+    try { cxWatcher = fs.watch(path.join(os.homedir(), '.codex', 'sessions'), { recursive: true }, later); cxWatcher.on('error', () => { cxWatcher.close(); cxWatcher = null; }); } catch { /* pas de Codex */ }
+  }
+
+  // light : rafraîchissement déclenché par l'activité (watcher, minuterie) ; skills et routage relus au plus toutes les 30 s.
+  // Les actions de l'utilisateur (enregistrer, installer, bouton ↻) appellent refresh() et relisent tout.
+  let stale, needFull = false;
+  function refresh(light) {
+    ensureWatch(); ensureCodexWatch();
+    try {
+      // Conversations du projet actives depuis moins de 10 min (plusieurs Claude en parallèle) : réunies dans une seule vue.
+      const fs_ = cwd() ? findSessions(projectsDir, cwd(), LIVE) : [];
+      const cx = cwd() ? findCodexSessions(os.homedir(), cwd(), LIVE) : [];
+      const ks = [...fs_, ...cx].map(stamp), k = ks.join('||');
+      // Empreinte posée avant le parse : un transcript qui fait planter n'est réessayé qu'à sa prochaine écriture, l'ancienne session reste affichée.
+      if (k !== lastStamp) { lastStamp = k; const next = new Map();
+        const all = [...fs_, ...cx].map((f, i) => { const v = parsed.get(ks[i]) || { ...(i < fs_.length ? parseSession(f) : parseCodex(f)), mtime: fs.statSync(f).mtimeMs }; next.set(ks[i], v); return v; });
+        parsed = next;
+        session = mergeSessions(all.filter((x) => !(x.mtime <= (hidden.get(x.sessionId) ?? hidden.get(x.parent) ?? -1)))); }
+    } catch (e) { console.error('Vigie', e); }
+    if (!light) {
+      try { skills = listSkills(os.homedir(), cwd()); routing = loadRouting(cwd()); } catch (e) { console.error('Vigie', e); }
+    }
+    try { const st = fs.readFileSync(userSettings, 'utf8'); const j = JSON.parse(st); hooked = Object.values(j.hooks || {}).some((l) => hasCmd(l, ROUTER)); } catch { hooked = false; }
+    // Limites : relevé de l'API ou de la status line, le plus récent des deux.
+    // API interrogée à chaque fin de tour (lead ou sous-agent), au lancement et sur rafraîchissement manuel : la conso ne bouge qu'à ces moments-là.
+    let file = null;
+    try { file = JSON.parse(fs.readFileSync(USAGE, 'utf8')); } catch { /* pas de status line */ }
+    const pick = () => (apiLimits && !(file?.at > apiLimits.at) ? apiLimits : file);
+    limits = pick();
+    const sig = session ? `${session.done}|${session.agents.length}|${session.agents.filter((a) => a.done).length}` : '';
+    // Long tour sans fin (agents qui travaillent 20 min) : on relève aussi au fil de l'activité, au plus toutes les 5 min.
+    // Au plus un appel / 30 s : sans ça, un relevé périmé relançait l'appel à chaque écriture de transcript → refus 429 en boucle, panneau figé.
+    if (!asking && Date.now() - lastAsk > 30000 && (!light || sig !== turns || Date.now() - (limits?.at || 0) > 300000)) {
+      turns = sig; asking = true; lastAsk = Date.now();
+      fetchUsage(os.homedir()).then((l) => { if (l && !disposed) { apiLimits = l; limits = pick(); post(); } }, () => { /* hors ligne : relevé précédent */ })
+        .finally(() => { asking = false; });
+    }
+    const t = session ? sum(session.totals) : 0;
+    const active = session ? session.agents.filter(busy).length : 0; // leads compris
+    const usd = session ? ` · ≈ ${session.cost.toFixed(2)} $` : '';
+    // Dernière skill chargée par un agent encore actif (événements triés du plus récent au plus ancien).
+    const live = new Set((session?.agents || []).filter(busy).map((a) => a.description || a.id));
+    const cur = session?.events.find((e) => e.tool === 'Skill' && live.has(e.agent));
+    bar.text = session ? `◈ ${fmt(t)} tok${usd} · ctx ${Math.round((session.context / CTX) * 100)}% · ${active} actif(s)${cur ? ` · ${cur.agent} ↔ ${cur.detail}` : ''}` : '◈ Vigie : aucune session';
+    bar.show();
+    // Pas de minuterie : un seul réveil, au moment précis où un agent sans activité cesse d'être « actif ».
+    clearTimeout(stale);
+    const ds = session ? session.agents.filter(busy).map((x) => x.mtime + LIVE - Date.now()) : [];
+    if (ds.length && !disposed) { stale = setTimeout(refresh, Math.min(...ds) + 1000, true); stale.unref?.(); }
+    post();
+  }
+  // Hook global (~/.claude/settings.json, toutes les sessions Claude Code) vers une copie du routeur dans ~/.claude/vigie/ :
+  // ce chemin ne change pas d'une version de l'extension à l'autre.
+  const home = os.homedir();
+  const HOOK_DIR = path.join(home, '.claude', 'vigie');
+  const ROUTER = path.join(HOOK_DIR, 'router.js');
+  // Commande lancée par un shell : quotes simples sous POSIX ($ et ` non interprétés), doubles sous Windows (pas de " dans un chemin).
+  const cmd = (p) => process.platform === 'win32' ? `node "${p}"` : `node '${p.replace(/'/g, "'\\''")}'`;
+  // Compare les commandes elles-mêmes : le JSON double les antislashs Windows.
+  const hasCmd = (list, p) => (list || []).some((g) => (g.hooks || []).some((h) => String(h.command || '').includes(p)));
+  const userSettings = path.join(home, '.claude', 'settings.json');
+  // Limites de l'abonnement : Claude Code ne les donne qu'à la status line (rate_limits), on l'enveloppe pour les garder.
+  const STATUSLINE = path.join(HOOK_DIR, 'statusline.js');
+  const USAGE = path.join(HOOK_DIR, 'usage.json');
+  const localSettings = () => path.join(cwd(), '.claude', 'settings.local.json');
+  // Recopie le routeur et ses dépendances quand leur contenu diffère (nouvelle version de l'extension).
+  function syncRouter() {
+    fs.mkdirSync(HOOK_DIR, { recursive: true });
+    for (const n of ['router.js', 'transcript.js', 'skillfile.js', 'pricing.js', 'statusline.js']) {
+      const src = path.join(__dirname, n), dst = path.join(HOOK_DIR, n);
+      try { if (fs.readFileSync(dst, 'utf8') === fs.readFileSync(src, 'utf8')) continue; } catch { /* absent */ }
+      fs.copyFileSync(src, dst);
+    }
+  }
+  // Ancien hook par projet (pointait vers le dossier de l'extension) : retiré, sinon la skill serait injectée deux fois.
+  const OLD_HOOK = /vigie[^"]*[\\/]src[\\/]router\.js/;
+  function removeOldHook() {
+    if (!cwd()) return;
+    let st;
+    try { st = JSON.parse(fs.readFileSync(localSettings(), 'utf8')); } catch { return; }
+    if (!OLD_HOOK.test(JSON.stringify(st.hooks || {}))) return;
+    for (const [ev, list] of Object.entries(st.hooks)) {
+      st.hooks[ev] = list.filter((h) => !OLD_HOOK.test(JSON.stringify(h)));
+      if (!st.hooks[ev].length) delete st.hooks[ev];
+    }
+    if (!Object.keys(st.hooks).length) delete st.hooks;
+    writeJson(localSettings(), st);
+  }
+  function installRouter() {
+    let st = {};
+    try { st = JSON.parse(fs.readFileSync(userSettings, 'utf8')); } catch (e) {
+      if (fs.existsSync(userSettings)) return vscode.window.showErrorMessage('Vigie : ~/.claude/settings.json illisible, rien modifié. ' + e.message);
+    }
+    syncRouter();
+    // Prompt principal + lancement de sous-agent (nommé Agent depuis 2.1.x, Task avant).
+    for (const [ev, matcher] of [['UserPromptSubmit', undefined], ['PreToolUse', 'Task|Agent']]) {
+      const list = ((st.hooks ||= {})[ev] ||= []);
+      if (!hasCmd(list, ROUTER)) list.push({ ...(matcher && { matcher }), hooks: [{ type: 'command', command: cmd(ROUTER) }] });
+    }
+    writeJson(userSettings, st);
+    removeOldHook();
+    // Squelette global : les skills utilisateur en mode auto, à passer en « routee » avec des mots-clés.
+    const g = configFile(home);
+    if (!fs.existsSync(g)) {
+      const sk = Object.fromEntries(skills.filter((k) => k.source === 'utilisateur').map((k) => [k.name, { cat: 'dev', prio: 2, mode: 'auto', keywords: [] }]));
+      writeJson(g, { categories: DEFAULT_CATS, skills: sk });
+    }
+    vscode.window.showTextDocument(vscode.Uri.file(g));
+    vscode.window.showInformationMessage('Vigie : routeur installé pour tous les projets (~/.claude/settings.json). Prend effet au prochain prompt Claude Code.');
+    refresh();
+  }
+
+  // Remplace la status line par celle de Vigie, qui relance l'ancienne (gardée dans statusline-prev.json).
+  function installLimits(quiet) {
+    let st = {};
+    try { st = JSON.parse(fs.readFileSync(userSettings, 'utf8')); } catch (e) {
+      if (fs.existsSync(userSettings)) return vscode.window.showErrorMessage('Vigie : ~/.claude/settings.json illisible, rien modifié. ' + e.message);
+    }
+    syncRouter();
+    if (!String(st.statusLine?.command || '').includes(STATUSLINE)) {
+      writeJson(path.join(HOOK_DIR, 'statusline-prev.json'), st.statusLine || {});
+      st.statusLine = { type: 'command', command: cmd(STATUSLINE) };
+      writeJson(userSettings, st);
+    }
+    if (!quiet) vscode.window.showInformationMessage('Vigie : limites du plan suivies via la status line (l\'ancienne est conservée). Visibles après la prochaine réponse de Claude.');
+    refresh();
+  }
+
+  // full : un fichier de config (skills, routage, settings) a changé → relecture complète ; sinon transcript seul.
+  const later = (full) => { if (disposed) return; needFull = needFull || full === true; clearTimeout(timer); timer = setTimeout(() => { const f = needFull; needFull = false; refresh(!f); }, 500); };
+
+  // Terminal Claude dans le panneau du bas, la chronologie à côté.
+  function openTerminal() {
+    if (!terminal || terminal.exitStatus) {
+      terminal = vscode.window.createTerminal({ name: 'Claude', cwd: cwd() });
+      terminal.sendText('claude');
+    }
+    terminal.show();
+  }
+
+  const run = (c, ...a) => vscode.commands.executeCommand(c, ...a).then(undefined, () => {});
+  const hasChat = () => !!vscode.extensions.getExtension('anthropic.claude-code');
+  // Chat Claude Code officiel s'il est installé, sinon `claude` dans un terminal.
+  const openChat = () => (hasChat() ? run('claude-vscode.focus') : openTerminal());
+
+  // Pas d'API pour écrire dans le chat Claude Code : prompt dans le presse-papier, ou tapé (sans Entrée) dans le terminal claude.
+  async function classify(names) {
+    const prompt = `Range ces skills dans l'arbre de ~/.claude/vigie-routing.json : ${names.join(', ')}. ` +
+      `Lis leur SKILL.md, puis donne à chacune un "cat" pris dans "categories" (ids à profondeur libre séparés par "/", ex. "web/seo/local"). ` +
+      `Crée une sous-catégorie si aucune ne convient. Nouvelle entrée : { "cat": …, "prio": 2, "mode": "auto", "keywords": [] }. ` +
+      `Ne modifie pas les autres skills, et garde une seule skill "routee" par catégorie (le routeur n'en injecte qu'une par catégorie).`;
+    await vscode.env.clipboard.writeText(prompt);
+    if (hasChat()) { await openChat(); vscode.window.showInformationMessage(`Vigie : prompt de classement copié (${names.length} skills). Colle-le dans le chat Claude.`); }
+    else { openTerminal(); terminal.sendText(prompt, false); }
+  }
+
+  async function open() {
+    await run('workbench.view.extension.vigie');
+    // Skills + En direct empilés à gauche, chat Claude Code à droite : tout visible sans changer d'onglet.
+    if (hasChat()) await run('claude-vscode.sidebar.open');
+    else {
+      openTerminal();
+      // Commande interne de VS Code : met la chronologie à côté du terminal. Sans effet si elle disparaît.
+      await run('vscode.moveViews', { viewIds: ['vigie.timeline'], destinationId: 'workbench.panel.terminal' });
+    }
+    openLive();
+    openChat();
+  }
+
+  // Dashboard dans le navigateur : serveur local (127.0.0.1 seulement), jeton dans l'URL, données poussées en direct (SSE).
+  const clients = new Set();
+  let server = null, webUrl = '';
+  const token = crypto.randomBytes(16).toString('hex');
+  const same = (a, b) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+  function openBrowser() {
+    if (server) return webUrl && vscode.env.openExternal(vscode.Uri.parse(webUrl));
+    server = http.createServer((req, res) => {
+      const u = new URL(req.url, 'http://x');
+      // Host vérifié : une page web ne peut pas viser ce port par un autre nom (DNS rebinding).
+      if (req.headers.host !== `127.0.0.1:${server.address().port}` || !same(u.searchParams.get('t') || '', token)) return res.writeHead(403).end();
+      const h = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' };
+      if (u.pathname === '/') return res.writeHead(200, { ...h, 'content-type': 'text/html; charset=utf-8' }).end(html('live', crypto.randomBytes(16).toString('hex'), token));
+      if (u.pathname !== '/events') return res.writeHead(404).end();
+      res.writeHead(200, { ...h, 'content-type': 'text/event-stream' }).write(`data: ${JSON.stringify(data())}\n\n`);
+      clients.add(res);
+      req.on('close', () => clients.delete(res));
+    });
+    server.on('error', (e) => { vscode.window.showErrorMessage('Vigie : serveur local impossible. ' + e.message); server = null; });
+    server.listen(0, '127.0.0.1', () => {
+      webUrl = `http://127.0.0.1:${server.address().port}/?t=${token}`;
+      vscode.env.openExternal(vscode.Uri.parse(webUrl));
+    });
+  }
+
+  // Éditeur de skill : un seul panneau réutilisé, formulaire SKILL.md + entrée de vigie-routing.json.
+  const NAME = /^[a-z0-9-]{1,64}$/;
+  let panel = null;
+  function editSkill(name) {
+    const k = name && skills.find((x) => x.name === name);
+    if (name && !k) return;
+    const r = (k && routing?.skills?.[k.name]) || { cat: 'dev', prio: 2, mode: 'routee', keywords: [] };
+    const f = k ? skillfile.read(k.file) : { description: '', body: "# Nouvelle skill\n\nQuand l'utiliser, puis les instructions.\n" };
+    // Fichiers joints (references/, scripts/…) : Claude les lit à la demande depuis SKILL.md, l'éditeur ne montre que ce dernier.
+    let extra = [];
+    try { if (k) extra = fs.readdirSync(path.dirname(k.file), { recursive: true, withFileTypes: true }).filter((e) => e.isFile())
+      .map((e) => path.relative(path.dirname(k.file), path.join(e.parentPath || e.path, e.name))).filter((x) => x !== 'SKILL.md').sort(); } catch { /* dossier illisible */ }
+    const msg = { editor: { name: k?.name || '', isNew: !k, source: k?.source || 'projet', file: k?.file || '', readonly: !!k?.source.startsWith('plugin'), extra,
+      description: f.description, body: f.body, routing: r, categories: Object.keys(routing?.categories || {}).length ? routing.categories : DEFAULT_CATS } };
+    if (!panel) {
+      panel = vscode.window.createWebviewPanel('vigie.editor', 'Skill', { viewColumn: vscode.ViewColumn.Active, preserveFocus: true }, { enableScripts: true, localResourceRoots: [], retainContextWhenHidden: true });
+      panel.webview.html = html('editor', crypto.randomBytes(16).toString('hex'));
+      panel.onDidDispose(() => (panel = null));
+      panel.webview.onDidReceiveMessage((m) => onMessage(panel, m));
+    } else panel.webview.postMessage(msg);
+    panel.pending = msg; // renvoyé si la webview se recharge : toujours la dernière skill ouverte
+    panel.title = `${k?.name.replace(/^[^:]+:/, '') || 'nouvelle'}/SKILL.md`;
+    panel.reveal();
+  }
+
+  // Le formulaire vient de la webview : tout est revalidé ici avant d'écrire sur le disque.
+  function saveSkill(f) {
+    const fail = (t) => panel?.webview.postMessage({ toast: t, error: true });
+    f.name = String(f.name || '');
+    const isNew = !skills.some((x) => x.name === f.name);
+    const k = skills.find((x) => x.name === f.name);
+    if (isNew && !NAME.test(f.name)) return fail('Nom invalide : minuscules, chiffres, tirets (64 max).');
+    if (k?.source.startsWith('plugin')) return fail('Skill de plugin en lecture seule : copiez-la dans le projet.');
+    const mode = f.mode === 'routee' ? 'routee' : 'auto';
+    const keywords = String(f.keywords || '').split(',').map((w) => w.trim()).filter(Boolean);
+    if (mode === 'routee' && !keywords.length) return fail("Une skill routée a besoin d'au moins un mot-clé, sinon elle ne sera jamais chargée.");
+    if (!cwd()) return fail('Ouvrez un dossier de projet.');
+    const file = k?.file || path.join(cwd(), '.claude', 'skills', f.name, 'SKILL.md');
+    if (isNew && fs.existsSync(file)) return fail('Un dossier de skill porte déjà ce nom.');
+    // Skill utilisateur → config globale ; skill du projet → config du projet.
+    // Un vigie-routing.json illisible (édité à la main) n'est jamais réécrit : on perdrait les mots-clés des autres skills.
+    const cf = configFile(k?.source === 'utilisateur' ? home : cwd()), short = cf.replace(home, '~');
+    const cfg = readRouting(cf) || (fs.existsSync(cf) ? null : { categories: DEFAULT_CATS, skills: {} });
+    if (!cfg) return fail(`${short} est illisible (JSON invalide) : corrigez-le avant d'enregistrer.`);
+    const was = routing?.skills?.[f.name]?.mode === 'routee';
+    // routée ⇒ masquée à Claude ; repassée en auto ⇒ visible ; sinon on garde le choix déjà présent dans SKILL.md.
+    const hidden = mode === 'routee' ? true : was ? false : !!k?.hidden;
+    try { guard(file); } catch (e) { return fail(e.message); }
+    skillfile.write(file, { name: f.name, description: String(f.description || ''), hidden, body: String(f.body || '') });
+    cfg.skills[f.name] = { cat: String(f.cat || 'dev'), prio: Math.min(3, Math.max(1, +f.prio || 2)), mode, keywords };
+    writeJson(cf, cfg);
+    refresh();
+    editSkill(f.name);
+    panel?.webview.postMessage({ toast: `Écrit : ${file.replace(os.homedir(), '~')}\n+ ${short}${hidden ? '\n(masquée à Claude : disable-model-invocation)' : ''}` });
+  }
+
+  // Copie le dossier d'une skill de plugin dans le projet (les plugins sont écrasés à chaque mise à jour).
+  function copySkill(name) {
+    const k = skills.find((x) => x.name === name);
+    const base = name.replace(/^[^:]+:/, '');
+    if (!k || !cwd() || !/^[\w.-]+$/.test(base) || /^\.+$/.test(base)) return; // nom venu d'un plugin : jamais de / ni de ..
+    const dest = path.join(cwd(), '.claude', 'skills', base);
+    if (fs.existsSync(dest)) return panel?.webview.postMessage({ toast: `Existe déjà : ${dest}`, error: true });
+    fs.cpSync(path.dirname(k.file), dest, { recursive: true });
+    refresh();
+    editSkill(path.basename(dest));
+  }
+
+  // Messages des webviews (vues latérales et éditeur).
+  function onMessage(v, m) {
+    if (m === 'ready') v.webview.postMessage(v === panel && panel.pending ? panel.pending : data());
+    else if (m === 'terminal') openChat();
+    else if (m === 'browser') openBrowser();
+    else if (m === 'refresh') refresh();
+    else if (m && typeof m === 'object' && typeof m.hide === 'string') { hidden.set(m.hide, Date.now()); lastStamp = ''; refresh(true); post(); }
+    else if (m === 'install') installRouter();
+    else if (m === 'limits') installLimits();
+    else if (m === 'new') editSkill(null);
+    else if (m?.classify) classify(m.classify);
+    else if (m?.edit) editSkill(m.edit);
+    else if (m?.save) saveSkill(m.save);
+    else if (m?.copy) copySkill(m.copy);
+    else if (m?.extra) { const k = skills.find((x) => x.name === m.extra[0]), d = k && path.dirname(k.file), f = d && path.resolve(d, m.extra[1]);
+      if (f && f.startsWith(d + path.sep)) vscode.window.showTextDocument(vscode.Uri.file(f)); } // reste dans le dossier de la skill
+    else if (m?.raw) { const k = skills.find((x) => x.name === m.raw); if (k) vscode.window.showTextDocument(vscode.Uri.file(k.file)); }
+    else if (m?.test) {
+      // Routage d'essai avec le formulaire en cours, sans rien écrire.
+      const f = m.test, cfg = { categories: {}, skills: { ...routing?.skills } };
+      if (f.name) cfg.skills[f.name] = { cat: f.cat, prio: +f.prio, mode: f.mode, keywords: String(f.keywords).split(',').map((w) => w.trim()).filter(Boolean) };
+      v.webview.postMessage({ tested: { prompt: f.prompt, ...route(cfg, f.prompt), cfg: cfg.skills } });
+    } else if (m && typeof m === 'object' && ('hov' in m || 'focus' in m)) {
+      // Survol croisé agent ↔ skill et onglet d'agent : relayés aux autres vues.
+      views.forEach((x) => x !== v && x.webview.postMessage({ ui: m }));
+      if (m.focus) run('vigie.timeline.focus');
+    }
+  }
+
+  // web : version navigateur, données reçues par EventSource au lieu de l'API webview, boutons propres à VS Code masqués.
+  const html = (view, nonce, web) => {
+    let h = fs.readFileSync(path.join(ctx.extensionPath, 'media', 'vigie.html'), 'utf8').replaceAll('{{nonce}}', nonce).replaceAll('{{view}}', view);
+    if (web) h = h.replace("default-src 'none';", "default-src 'none'; connect-src 'self';").replace('class="v-live"', 'class="v-live web"')
+      .replace('const vscode = acquireVsCodeApi();', `const vscode = { web: true, postMessage() {} };
+new EventSource('/events?t=${web}').onmessage = (e) => dispatchEvent(new MessageEvent('message', { data: JSON.parse(e.data) }));`);
+    return h;
+  };
+
+  for (const [id, view] of Object.entries(VIEWS)) {
+    ctx.subscriptions.push(vscode.window.registerWebviewViewProvider(id, {
+      resolveWebviewView(v) {
+        v.webview.options = { enableScripts: true, localResourceRoots: [] };
+        v.webview.html = html(view, crypto.randomBytes(16).toString('hex'));
+        views.add(v);
+        v.onDidDispose(() => views.delete(v));
+        v.webview.onDidReceiveMessage((m) => onMessage(v, m));
+        // Clic sur l'icône Vigie : En direct s'ouvre au centre ; une fois fermé, il ne revient qu'au prochain affichage de Vigie.
+        if (id === 'vigie.skills') { openLive(); v.onDidChangeVisibility(() => v.visible && openLive()); }
+      },
+    }, { webviewOptions: { retainContextWhenHidden: true } }));
+  }
+
+  // En direct dans la zone d'éditeur : même vue que la barre latérale, dans un onglet (une seule instance).
+  let livePanel = null;
+  function openLive() {
+    if (livePanel) return livePanel.reveal(undefined, true);
+    livePanel = vscode.window.createWebviewPanel('vigie.livePanel', 'Vigie — En direct', { viewColumn: vscode.ViewColumn.Active, preserveFocus: true }, { enableScripts: true, localResourceRoots: [], retainContextWhenHidden: true });
+    livePanel.iconPath = vscode.Uri.file(path.join(ctx.extensionPath, 'media', 'icon.png'));
+    livePanel.webview.html = html('live', crypto.randomBytes(16).toString('hex'));
+    views.add(livePanel);
+    livePanel.onDidDispose(() => { views.delete(livePanel); livePanel = null; });
+    livePanel.webview.onDidReceiveMessage((m) => onMessage(livePanel, m));
+  }
+
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand('vigie.openLive', openLive),
+    vscode.commands.registerCommand('vigie.openBrowser', openBrowser),
+    bar,
+    vscode.commands.registerCommand('vigie.refresh', refresh),
+    vscode.commands.registerCommand('vigie.open', open),
+    vscode.commands.registerCommand('vigie.installRouter', installRouter),
+    vscode.commands.registerCommand('vigie.installLimits', installLimits),
+    vscode.commands.registerCommand('vigie.uninstall', async () => {
+      if (await vscode.window.showWarningMessage('Vigie : retirer le routeur et la status line de Claude Code ? Les skills routées redeviennent visibles par Claude ; vigie-routing.json est gardé.', { modal: true }, 'Retirer') !== 'Retirer') return;
+      try { const done = require('./uninstall').uninstall(home, cwd()); ctx.globalState.update('limitsInstalled', true); vscode.window.showInformationMessage('Vigie : ' + (done.join(', ') || 'rien à retirer.')); }
+      catch (e) { vscode.window.showErrorMessage('Vigie : ' + e.message); }
+      refresh();
+    }),
+    vscode.commands.registerCommand('vigie.newSkill', () => editSkill(null)),
+    // Config de routage et skills du projet : hors du dossier des transcripts surveillé par fs.watch.
+    ...['**/.claude/{vigie-routing.json,skills/**}', new vscode.RelativePattern(vscode.Uri.file(path.join(home, '.claude')), '{vigie-routing.json,settings.json,skills/**,vigie/usage.json}')]
+      .map((g) => { const w = vscode.workspace.createFileSystemWatcher(g); const lf = () => later(true); w.onDidChange(lf); w.onDidCreate(lf); w.onDidDelete(lf); return w; }),
+    vscode.window.onDidCloseTerminal((t) => { if (t === terminal) terminal = null; }),
+  );
+  // Copie du routeur à jour après une mise à jour de l'extension.
+  if (fs.existsSync(ROUTER)) try { syncRouter(); } catch (e) { console.error('Vigie', e); }
+  // Limites du plan suivies d'office : enveloppe la status line (l'ancienne reste affichée, gardée dans statusline-prev.json).
+  if (!ctx.globalState.get('limitsInstalled')) try { installLimits(true); ctx.globalState.update('limitsInstalled', true); } catch (e) { console.error('Vigie', e); }
+  // Boîte aux lettres MCP : config des clients à jour, serveur sur le port fixe (une autre fenêtre peut déjà l'héberger), interface relue sur événement.
+  try { mailbox.install(home); } catch (e) { console.error('Vigie', e); }
+  try {
+    mailServer = mailbox.serve(home);
+    mailServer.on('error', (e) => { mailUp = e.code === 'EADDRINUSE'; mailServer = null; post(); });
+    mailServer.listen(mailbox.PORT, '127.0.0.1', () => { mailUp = true; post(); });
+    fs.mkdirSync(HOOK_DIR, { recursive: true });
+    mailWatcher = fs.watch(HOOK_DIR, (_, f) => { if (f === 'mailbox.jsonl') post(); });
+    mailWatcher.on('error', () => { mailWatcher?.close(); mailWatcher = null; });
+  } catch (e) { console.error('Vigie', e); }
+  refresh();
+  ctx.subscriptions.push({ dispose: () => { disposed = true; mailWatcher?.close(); mailServer?.close(); clearTimeout(stale); clearTimeout(timer); watcher?.close(); watcher = null; cxWatcher?.close(); cxWatcher = null; clients.forEach((c) => c.end()); server?.close(); } });
+  // Ancien hook par projet encore là : on propose le passage au routeur global (une fois par ouverture).
+  let old = false;
+  try { old = !hooked && OLD_HOOK.test(fs.readFileSync(localSettings(), 'utf8')); } catch { /* pas de projet ou pas de settings.local.json */ }
+  if (old) Promise.resolve(vscode.window.showInformationMessage('Vigie : passer le routeur de skills en global (tous vos projets) ?', 'Installer')).then((b) => b === 'Installer' && installRouter());
+}
+
+module.exports = { activate, deactivate() {} };
