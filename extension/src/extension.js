@@ -97,7 +97,9 @@ function activate(ctx) {
       const ks = files.map(([f]) => stamp(f)), k = ks.join('||');
       // Empreinte posée avant le parse : un transcript qui fait planter n'est réessayé qu'à sa prochaine écriture, l'ancienne session reste affichée.
       if (k !== lastStamp) { lastStamp = k; const next = new Map();
-        const all = files.map(([f, parse], i) => { const v = parsed.get(ks[i]) || { ...parse(f), mtime: fs.statSync(f).mtimeMs }; next.set(ks[i], v); return v; }).filter((x) => !x.empty);
+        const all = files.map(([f, parse], i) => { const v = parsed.get(ks[i]) || { ...parse(f), mtime: fs.statSync(f).mtimeMs }; next.set(ks[i], v); return v; })
+          // Ni prompt ni requête : onglet ouvert jamais utilisé, que Claude Code réécrit à sa fermeture (mtime récent) : pas un agent.
+          .filter((x) => !x.empty && (x.requests || x.lastPrompt));
         parsed = next;
         session = mergeSessions(dropCleared(all).filter((x) => !(x.mtime <= (hidden.get(x.sessionId) ?? hidden.get(x.parent) ?? -1)))); }
     } catch (e) { console.error('Vigie', e); }
