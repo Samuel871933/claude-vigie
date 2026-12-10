@@ -5,7 +5,7 @@
 <h1 align="center">Vigie</h1>
 
 <p align="center">
-  <b>Voir en direct ce que font et consomment tes agents Claude Code et Codex.</b><br>
+  <b>Voir en direct ce que font et consomment tes agents Claude Code, Codex et Gemini.</b><br>
   Tokens, arbre des agents, skills chargées, messagerie entre agents, et un routeur qui ne charge une skill que quand ton prompt en parle.
 </p>
 
@@ -27,7 +27,7 @@
 
 <p align="center"><sub>Démo générée par <code>node docs/demo/make-demo.js</code> sur un projet fictif.</sub></p>
 
-Vigie lit les transcripts que Claude Code et Codex écrivent déjà sur le disque (`~/.claude/projects/…`, `~/.codex/sessions/…`). Elle n'envoie rien ailleurs, à une exception près : pour afficher les limites de ton forfait, elle interroge l'API d'Anthropic avec la connexion que Claude Code a déjà (`~/.claude/.credentials.json`), comme le fait `/usage`.
+Vigie lit les transcripts que Claude Code, Codex et Gemini (CLI ou Code Assist) écrivent déjà sur le disque (`~/.claude/projects/…`, `~/.codex/sessions/…`, `~/.gemini/tmp/…`). Elle n'envoie rien ailleurs, à une exception près : pour afficher les limites de ton forfait, elle interroge l'API d'Anthropic avec la connexion que Claude Code a déjà (`~/.claude/.credentials.json`), comme le fait `/usage`.
 
 Ce qu'elle modifie chez toi, au premier lancement :
 - `~/.claude/settings.json` : sa status line (l'ancienne reste affichée, et si tu la retires Vigie ne la remet pas). Le routeur seulement si tu le demandes.
@@ -41,7 +41,7 @@ Tout est retiré par `Vigie: Retirer le routeur et la status line` ou à la dés
   - En haut, ce qui est **toujours chargé** : les plugins dont un hook SessionStart injecte du texte, avec le coût en tokens par session.
   - En dessous, ce qui est chargé **à la demande**, rangé dans des catégories sur autant de niveaux que tu veux.
   - Les skills hors catégorie sont signalées, avec un bouton pour les faire classer par Claude.
-- **En direct** : l'arbre des agents (conversations Claude Code et Codex du projet en parallèle, et leurs sous-agents), ce que chacun fait, son coût, les skills qu'il a chargées, d'où vient le contexte, et les limites du forfait.
+- **En direct** : l'arbre des agents (conversations Claude Code, Codex et Gemini du projet en parallèle, et leurs sous-agents), ce que chacun fait, son coût, les skills qu'il a chargées, d'où vient le contexte, et les limites du forfait.
 - **Messages** : les échanges entre agents par la messagerie Vigie.
 - **Navigateur** : `Vigie: Ouvrir le dashboard dans le navigateur` ouvre la même vue sur une seule page ; un clic sur un agent affiche son historique.
 - **Chronologie** : un onglet par agent, avec ses outils et ses messages.
@@ -97,8 +97,8 @@ cd extension && node --test
 ## Limites
 
 - Le format des transcripts de Claude Code n'est pas une API publique. Tout le parsing est regroupé dans `src/transcript.js`.
-- Pareil pour les rollouts de Codex (`src/codex.js`).
-- Les coûts sont des équivalents au tarif de l'API, pas la facture d'un abonnement. Pour Codex, l'origine du contexte est estimée d'après la taille des textes.
+- Pareil pour les rollouts de Codex (`src/codex.js`) et les sessions Gemini (`src/gemini.js`).
+- Les coûts sont des équivalents au tarif de l'API, pas la facture d'un abonnement. Gemini 2.5 Pro et 2.5 Flash ne sont pas chiffrés (tarifs non vérifiés). Pour Codex et Gemini, l'origine du contexte est estimée d'après la taille des textes.
 - Seules les conversations actives dans les 10 dernières minutes sont affichées ; chaque agent garde ses 100 derniers événements.
 
 ## Licence

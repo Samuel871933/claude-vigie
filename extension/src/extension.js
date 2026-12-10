@@ -5,6 +5,7 @@ const path = require('path');
 const crypto = require('crypto');
 const http = require('http');
 const { parseCodex, findCodexSessions } = require('./codex');
+const { parseGemini, findGeminiSessions } = require('./gemini');
 const { parseSession, mergeSessions, dropCleared, findSessions, projectDir, listSkills } = require('./transcript');
 const { loadRouting, readRouting, route, configFile } = require('./router');
 const skillfile = require('./skillfile');
@@ -29,15 +30,18 @@ function activate(ctx) {
   const cwd = () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
   const views = new Set();
   const DEFAULT_CATS = { dev: 'développement', tests: 'tests', docs: 'documentation', qualite: 'qualité', front: 'front' };
-  let session = null, skills = [], routing = null, hooked = false, mailUp = false, mailServer = null, mailWatcher = null, limits = null, terminal = null, codexTerm = null, watcher, waitDir, cxWatcher, timer;
+  let session = null, skills = [], routing = null, hooked = false, mailUp = false, mailServer = null, mailWatcher = null, limits = null, terminal = null, watcher, waitDir, timer;
+  const cliTerms = {}, dirWatchers = {}; // terminaux codex/gemini, dossiers de sessions Codex/Gemini surveillés
 
-  // CLI codex : PATH de VS Code + dossiers d'installation courants (VS Code lancé depuis le menu n'a pas le PATH du shell).
-  const hasCodex = () => { const h = os.homedir(); let nvm = [];
+  // CLI (codex, gemini) : PATH de VS Code + dossiers d'installation courants (VS Code lancé depuis le menu n'a pas le PATH du shell).
+  const hasCli = (cmd) => { const h = os.homedir(); let nvm = [];
     try { nvm = fs.readdirSync(path.join(h, '.nvm', 'versions', 'node')).map((v) => path.join(h, '.nvm', 'versions', 'node', v, 'bin')); } catch { /* pas de nvm */ }
     return [...(process.env.PATH || '').split(path.delimiter), ...['.local/bin', '.npm-global/bin', '.bun/bin', '.volta/bin'].map((d) => path.join(h, d)), '/usr/local/bin', '/opt/homebrew/bin', ...nvm]
-      .some((d) => d && ['codex', 'codex.cmd', 'codex.exe'].some((n) => fs.existsSync(path.join(d, n)))); };
-  let codexCli = hasCodex();
-  const data = () => ({ project: cwd(), session, skills, routing, hooked, limits, codexCli, route: route(routing, session?.lastPrompt),
+      .some((d) => d && [cmd, `${cmd}.cmd`, `${cmd}.exe`].some((n) => fs.existsSync(path.join(d, n)))); };
+  const findClis = () => ({ codex: hasCli('codex'), gemini: hasCli('gemini') });
+  let clis = findClis();
+  const geminiExt = () => !!vscode.extensions.getExtension('google.geminicodeassist');
+  const data = () => ({ project: cwd(), session, skills, routing, hooked, limits, clis, geminiExt: geminiExt(), route: route(routing, session?.lastPrompt),
     routes: Object.fromEntries((session?.agents || []).map((a) => [a.id, route(routing, a.lastPrompt)])), now: Date.now(),
     mail: { port: mailbox.PORT, up: mailUp, messages: mailbox.recent(os.homedir(), 100) } });
   const post = () => { const d = data(); views.forEach((v) => v.webview.postMessage(d)); if (clients.size) { const m = `data: ${JSON.stringify(d)}\n\n`; clients.forEach((c) => c.write(m)); } };
@@ -76,25 +80,27 @@ function activate(ctx) {
     }
   }
 
-  // Codex : dossier global (pas par projet), surveillé s'il existe.
-  function ensureCodexWatch() {
-    if (disposed || cxWatcher) return;
-    try { cxWatcher = fs.watch(path.join(os.homedir(), '.codex', 'sessions'), { recursive: true }, later); cxWatcher.on('error', () => { cxWatcher.close(); cxWatcher = null; }); } catch { /* pas de Codex */ }
+  // Codex, Gemini : dossiers globaux (pas par projet), surveillés s'ils existent ; réessayé à chaque refresh sinon.
+  function ensureDirWatch(dir) {
+    if (disposed || dirWatchers[dir]) return;
+    try { const w = dirWatchers[dir] = fs.watch(dir, { recursive: true }, later); w.on('error', () => { w.close(); delete dirWatchers[dir]; }); } catch { /* pas installé */ }
   }
 
   // light : rafraîchissement déclenché par l'activité (watcher, minuterie) ; skills et routage relus au plus toutes les 30 s.
   // Les actions de l'utilisateur (enregistrer, installer, bouton ↻) appellent refresh() et relisent tout.
   let stale, needFull = false;
   function refresh(light) {
-    ensureWatch(); ensureCodexWatch();
+    ensureWatch(); ensureDirWatch(path.join(os.homedir(), '.codex', 'sessions')); ensureDirWatch(path.join(os.homedir(), '.gemini', 'tmp'));
     try {
       // Conversations du projet actives depuis moins de 10 min (plusieurs Claude en parallèle) : réunies dans une seule vue.
       const fs_ = cwd() ? findSessions(projectsDir, cwd(), LIVE) : [];
       const cx = cwd() ? findCodexSessions(os.homedir(), cwd(), LIVE) : [];
-      const ks = [...fs_, ...cx].map(stamp), k = ks.join('||');
+      const gm = cwd() ? findGeminiSessions(os.homedir(), cwd(), LIVE) : [];
+      const files = [...fs_.map((f) => [f, parseSession]), ...cx.map((f) => [f, parseCodex]), ...gm.map((f) => [f, parseGemini])];
+      const ks = files.map(([f]) => stamp(f)), k = ks.join('||');
       // Empreinte posée avant le parse : un transcript qui fait planter n'est réessayé qu'à sa prochaine écriture, l'ancienne session reste affichée.
       if (k !== lastStamp) { lastStamp = k; const next = new Map();
-        const all = [...fs_, ...cx].map((f, i) => { const v = parsed.get(ks[i]) || { ...(i < fs_.length ? parseSession(f) : parseCodex(f)), mtime: fs.statSync(f).mtimeMs }; next.set(ks[i], v); return v; });
+        const all = files.map(([f, parse], i) => { const v = parsed.get(ks[i]) || { ...parse(f), mtime: fs.statSync(f).mtimeMs }; next.set(ks[i], v); return v; }).filter((x) => !x.empty);
         parsed = next;
         session = mergeSessions(dropCleared(all).filter((x) => !(x.mtime <= (hidden.get(x.sessionId) ?? hidden.get(x.parent) ?? -1)))); }
     } catch (e) { console.error('Vigie', e); }
@@ -218,12 +224,12 @@ function activate(ctx) {
     }
     terminal.show();
   }
-  function openCodex() {
-    if (!codexTerm || codexTerm.exitStatus) {
-      codexTerm = vscode.window.createTerminal({ name: 'Codex', cwd: cwd() });
-      codexTerm.sendText('codex');
+  function openCli(cmd) {
+    if (!cliTerms[cmd] || cliTerms[cmd].exitStatus) {
+      cliTerms[cmd] = vscode.window.createTerminal({ name: cmd[0].toUpperCase() + cmd.slice(1), cwd: cwd() });
+      cliTerms[cmd].sendText(cmd);
     }
-    codexTerm.show();
+    cliTerms[cmd].show();
   }
 
   const run = (c, ...a) => vscode.commands.executeCommand(c, ...a).then(undefined, () => {});
@@ -231,7 +237,7 @@ function activate(ctx) {
   // Chat Claude Code officiel s'il est installé, sinon `claude` dans un terminal.
   const openChat = () => (hasChat() ? run('claude-vscode.focus') : openTerminal());
   // Panneau de l'extension Codex s'il est installé, sinon `codex` dans un terminal.
-  const openCodexChat = () => (vscode.extensions.getExtension('openai.chatgpt') ? run('chatgpt.openSidebar') : openCodex());
+  const openCodexChat = () => (vscode.extensions.getExtension('openai.chatgpt') ? run('chatgpt.openSidebar') : openCli('codex'));
 
   // Pas d'API pour écrire dans le chat Claude Code : prompt dans le presse-papier, ou tapé (sans Entrée) dans le terminal claude.
   async function classify(names) {
@@ -356,7 +362,9 @@ function activate(ctx) {
     else if (m === 'terminal') openChat();
     else if (m === 'codex') openCodexChat();
     else if (m === 'claudeTerm') openTerminal();
-    else if (m === 'codexTerm') openCodex();
+    else if (m === 'codexTerm') openCli('codex');
+    else if (m === 'gemini') run('cloudcode.gemini.chatView.focus');
+    else if (m === 'geminiTerm') openCli('gemini');
     else if (m === 'browser') openBrowser();
     else if (m === 'refresh') refresh();
     else if (m && typeof m === 'object' && typeof m.hide === 'string') { hidden.set(m.hide, Date.now()); lastStamp = ''; refresh(true); post(); }
@@ -435,9 +443,9 @@ new EventSource('/events?t=${web}').onmessage = (e) => dispatchEvent(new Message
     // Config de routage et skills du projet : hors du dossier des transcripts surveillé par fs.watch.
     ...['**/.claude/{vigie-routing.json,skills/**}', new vscode.RelativePattern(vscode.Uri.file(path.join(home, '.claude')), '{vigie-routing.json,settings.json,skills/**,vigie/usage.json}')]
       .map((g) => { const w = vscode.workspace.createFileSystemWatcher(g); const lf = () => later(true); w.onDidChange(lf); w.onDidCreate(lf); w.onDidDelete(lf); return w; }),
-    // Codex installé pendant que VS Code tourne : revérifié quand la fenêtre reprend le focus.
-    vscode.window.onDidChangeWindowState((w) => { if (w.focused && codexCli !== (codexCli = hasCodex())) post(); }),
-    vscode.window.onDidCloseTerminal((t) => { if (t === terminal) terminal = null; if (t === codexTerm) codexTerm = null; }),
+    // CLI installé pendant que VS Code tourne : revérifié quand la fenêtre reprend le focus.
+    vscode.window.onDidChangeWindowState((w) => { if (!w.focused) return; const c = findClis(); if (JSON.stringify(c) !== JSON.stringify(clis)) { clis = c; post(); } }),
+    vscode.window.onDidCloseTerminal((t) => { if (t === terminal) terminal = null; for (const k in cliTerms) if (cliTerms[k] === t) delete cliTerms[k]; }),
   );
   // Copie du routeur à jour après une mise à jour de l'extension.
   if (fs.existsSync(ROUTER)) try { syncRouter(); } catch (e) { console.error('Vigie', e); }
@@ -454,7 +462,7 @@ new EventSource('/events?t=${web}').onmessage = (e) => dispatchEvent(new Message
     mailWatcher.on('error', () => { mailWatcher?.close(); mailWatcher = null; });
   } catch (e) { console.error('Vigie', e); }
   refresh();
-  ctx.subscriptions.push({ dispose: () => { disposed = true; mailWatcher?.close(); mailServer?.close(); clearTimeout(stale); clearTimeout(timer); watcher?.close(); watcher = null; waitDir?.close(); waitDir = null; cxWatcher?.close(); cxWatcher = null; clients.forEach((c) => c.end()); server?.close(); } });
+  ctx.subscriptions.push({ dispose: () => { disposed = true; mailWatcher?.close(); mailServer?.close(); clearTimeout(stale); clearTimeout(timer); watcher?.close(); watcher = null; waitDir?.close(); waitDir = null; Object.values(dirWatchers).forEach((w) => w.close()); clients.forEach((c) => c.end()); server?.close(); } });
   // Ancien hook par projet encore là : on propose le passage au routeur global (une fois par ouverture).
   let old = false;
   try { old = !hooked && OLD_HOOK.test(fs.readFileSync(localSettings(), 'utf8')); } catch { /* pas de projet ou pas de settings.local.json */ }

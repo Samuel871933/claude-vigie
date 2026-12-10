@@ -160,7 +160,7 @@ const dropCleared = (list) => list.filter((x) => !list.some((y) => y !== x && y.
 
 function mergeSessions(list) {
   if (!list.length) return null;
-  const cl = list.filter((s) => s.kind !== 'codex'), cur = (cl.length ? cl : list).reduce((a, b) => (b.mtime > a.mtime ? b : a)); // prompt, plan, contexte : de Claude d'abord
+  const cl = list.filter((s) => !s.kind), cur = (cl.length ? cl : list).reduce((a, b) => (b.mtime > a.mtime ? b : a)); // prompt, plan, contexte : de Claude d'abord
   const many = list.length > 1, totals = zero(), byModel = {}, skills = new Set(), agents = [], events = [];
   let requests = 0, usd = 0, priced = true;
   const seq = {}; // rang par type : « lead 1 » reste lead 1, Codex compté à part (« codex » ou « codex 1 »…)
