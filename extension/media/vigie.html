@@ -245,7 +245,7 @@
 
 <div id="live-v">
   <div class="top"><span class="pill" id="state">aucune session</span><span id="models"></span><span class="sp"></span>
-    <button id="web" title="Ouvrir ce dashboard dans le navigateur (mis à jour en direct)">Navigateur ↗</button><button id="term" title="Aller au chat Claude Code">Chat Claude</button><button id="refresh" title="Rafraîchir">↻</button></div>
+    <button id="web" title="Ouvrir ce dashboard dans le navigateur (mis à jour en direct)">Navigateur ↗</button><button id="term" title="Aller au chat Claude Code">Chat Claude</button><button id="cterm" title="Lancer claude dans un terminal">Terminal Claude</button><button id="codex" title="Aller au chat Codex">Chat Codex</button><button id="xterm" title="Lancer codex dans un terminal" hidden>Terminal Codex</button><button id="refresh" title="Rafraîchir">↻</button></div>
   <div class="card" id="c-tok">
     <div class="sub"><span title="Entrée + écriture en cache + sortie, sans le cache relu">Tokens de la session (hors cache relu)</span><span id="req"></span></div>
     <div class="big" id="tok">0</div>
@@ -325,6 +325,9 @@ const COLORS = ['--acc', '--acc2', '--c3', '--c1', '--c2', '--c4', '--warn', '--
 const ICON = { projet: '📁', utilisateur: '👤' };
 
 $('term').onclick = () => vscode.postMessage('terminal');
+$('codex').onclick = () => vscode.postMessage('codex');
+$('cterm').onclick = () => vscode.postMessage('claudeTerm');
+$('xterm').onclick = () => vscode.postMessage('codexTerm');
 $('web').onclick = () => vscode.postMessage('browser');
 $('refresh').onclick = () => vscode.postMessage('refresh');
 let pOpen = false; const evOpen = new Set(); // dépliés : survivent aux rafraîchissements
@@ -456,6 +459,7 @@ function renderMail(d) {
 function renderLive(d, agents) {
   const s = d.session, t = s?.totals || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, total = sum(t);
   const live = s && d.now - s.mtime < LIVE;
+  $('xterm').hidden = !d.codexCli;
   $('state').className = 'pill' + (live ? ' live' : '');
   $('state').textContent = !s ? 'aucune session' : live ? 'session Claude Code' : 'session au repos';
   $('models').innerHTML = (s?.models || []).map((m) => `<span class="pill">${esc(m)}</span>`).join(' ');

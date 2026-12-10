@@ -34,7 +34,7 @@ const vscode = {
       panels.push(p);
       return p;
     },
-    showTextDocument: noop, showInformationMessage: noop, showWarningMessage: noop, showErrorMessage: noop, onDidCloseTerminal: () => ({ dispose: noop }),
+    showTextDocument: noop, showInformationMessage: noop, showWarningMessage: noop, showErrorMessage: noop, onDidCloseTerminal: () => ({ dispose: noop }), onDidChangeWindowState: () => ({ dispose: noop }),
   },
 };
 const load = Module._load;

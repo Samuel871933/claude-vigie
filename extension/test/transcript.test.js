@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { capPerAgent, parseSession, mergeSessions, findSessions, findLatestSession, listSkills } = require('../src/transcript');
+const { capPerAgent, dropCleared, parseSession, mergeSessions, findSessions, findLatestSession, listSkills } = require('../src/transcript');
 
 const proj = path.join(__dirname, 'fixtures', 'proj');
 
@@ -203,4 +203,19 @@ test('capPerAgent : plafond par agent, un agent discret garde son historique', (
   assert.equal(out.filter((e) => e.aid === 'a').length, 100);
   assert.equal(out.filter((e) => e.aid === 'b').length, 1);
   assert.equal(out.filter((e) => !e.aid).length, 5);
+});
+
+test('dropCleared: /clear masque la conversation remplacée, pas les parallèles', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vigie-clear-'));
+  const f = path.join(dir, 'new.jsonl');
+  fs.writeFileSync(f, [
+    { type: 'user', sessionId: 'new', timestamp: '2026-12-10T14:18:16.671Z', message: { role: 'user', content: '<command-name>/clear</command-name>\n<command-message>clear</command-message>' } },
+    { type: 'user', sessionId: 'new', timestamp: '2026-12-10T14:18:20.000Z', message: { role: 'user', content: 'reprend' } },
+  ].map((e) => JSON.stringify(e)).join('\n'));
+  const neu = { ...parseSession(f), mtime: Date.parse('2026-12-10T14:19:00Z') };
+  assert.strictEqual(neu.cleared, '2026-12-10T14:18:16.671Z');
+  const old = { sessionId: 'old', mtime: Date.parse('2026-12-10T14:18:16.763Z') };
+  const other = { sessionId: 'other', mtime: Date.parse('2026-12-10T14:15:00Z') };
+  assert.deepStrictEqual(dropCleared([old, neu, other]).map((s) => s.sessionId), ['new', 'other']);
+  fs.rmSync(dir, { recursive: true });
 });

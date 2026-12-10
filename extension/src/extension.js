@@ -5,7 +5,7 @@ const path = require('path');
 const crypto = require('crypto');
 const http = require('http');
 const { parseCodex, findCodexSessions } = require('./codex');
-const { parseSession, mergeSessions, findSessions, projectDir, listSkills } = require('./transcript');
+const { parseSession, mergeSessions, dropCleared, findSessions, projectDir, listSkills } = require('./transcript');
 const { loadRouting, readRouting, route, configFile } = require('./router');
 const skillfile = require('./skillfile');
 const mailbox = require('./mailbox');
@@ -29,9 +29,15 @@ function activate(ctx) {
   const cwd = () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
   const views = new Set();
   const DEFAULT_CATS = { dev: 'développement', tests: 'tests', docs: 'documentation', qualite: 'qualité', front: 'front' };
-  let session = null, skills = [], routing = null, hooked = false, mailUp = false, mailServer = null, mailWatcher = null, limits = null, terminal = null, watcher, waitDir, cxWatcher, timer;
+  let session = null, skills = [], routing = null, hooked = false, mailUp = false, mailServer = null, mailWatcher = null, limits = null, terminal = null, codexTerm = null, watcher, waitDir, cxWatcher, timer;
 
-  const data = () => ({ project: cwd(), session, skills, routing, hooked, limits, route: route(routing, session?.lastPrompt),
+  // CLI codex : PATH de VS Code + dossiers d'installation courants (VS Code lancé depuis le menu n'a pas le PATH du shell).
+  const hasCodex = () => { const h = os.homedir(); let nvm = [];
+    try { nvm = fs.readdirSync(path.join(h, '.nvm', 'versions', 'node')).map((v) => path.join(h, '.nvm', 'versions', 'node', v, 'bin')); } catch { /* pas de nvm */ }
+    return [...(process.env.PATH || '').split(path.delimiter), ...['.local/bin', '.npm-global/bin', '.bun/bin', '.volta/bin'].map((d) => path.join(h, d)), '/usr/local/bin', '/opt/homebrew/bin', ...nvm]
+      .some((d) => d && ['codex', 'codex.cmd', 'codex.exe'].some((n) => fs.existsSync(path.join(d, n)))); };
+  let codexCli = hasCodex();
+  const data = () => ({ project: cwd(), session, skills, routing, hooked, limits, codexCli, route: route(routing, session?.lastPrompt),
     routes: Object.fromEntries((session?.agents || []).map((a) => [a.id, route(routing, a.lastPrompt)])), now: Date.now(),
     mail: { port: mailbox.PORT, up: mailUp, messages: mailbox.recent(os.homedir(), 100) } });
   const post = () => { const d = data(); views.forEach((v) => v.webview.postMessage(d)); if (clients.size) { const m = `data: ${JSON.stringify(d)}\n\n`; clients.forEach((c) => c.write(m)); } };
@@ -90,7 +96,7 @@ function activate(ctx) {
       if (k !== lastStamp) { lastStamp = k; const next = new Map();
         const all = [...fs_, ...cx].map((f, i) => { const v = parsed.get(ks[i]) || { ...(i < fs_.length ? parseSession(f) : parseCodex(f)), mtime: fs.statSync(f).mtimeMs }; next.set(ks[i], v); return v; });
         parsed = next;
-        session = mergeSessions(all.filter((x) => !(x.mtime <= (hidden.get(x.sessionId) ?? hidden.get(x.parent) ?? -1)))); }
+        session = mergeSessions(dropCleared(all).filter((x) => !(x.mtime <= (hidden.get(x.sessionId) ?? hidden.get(x.parent) ?? -1)))); }
     } catch (e) { console.error('Vigie', e); }
     if (!light) {
       try { skills = listSkills(os.homedir(), cwd()); routing = loadRouting(cwd()); } catch (e) { console.error('Vigie', e); }
@@ -212,11 +218,20 @@ function activate(ctx) {
     }
     terminal.show();
   }
+  function openCodex() {
+    if (!codexTerm || codexTerm.exitStatus) {
+      codexTerm = vscode.window.createTerminal({ name: 'Codex', cwd: cwd() });
+      codexTerm.sendText('codex');
+    }
+    codexTerm.show();
+  }
 
   const run = (c, ...a) => vscode.commands.executeCommand(c, ...a).then(undefined, () => {});
   const hasChat = () => !!vscode.extensions.getExtension('anthropic.claude-code');
   // Chat Claude Code officiel s'il est installé, sinon `claude` dans un terminal.
   const openChat = () => (hasChat() ? run('claude-vscode.focus') : openTerminal());
+  // Panneau de l'extension Codex s'il est installé, sinon `codex` dans un terminal.
+  const openCodexChat = () => (vscode.extensions.getExtension('openai.chatgpt') ? run('chatgpt.openSidebar') : openCodex());
 
   // Pas d'API pour écrire dans le chat Claude Code : prompt dans le presse-papier, ou tapé (sans Entrée) dans le terminal claude.
   async function classify(names) {
@@ -339,6 +354,9 @@ function activate(ctx) {
   function onMessage(v, m) {
     if (m === 'ready') v.webview.postMessage(v === panel && panel.pending ? panel.pending : data());
     else if (m === 'terminal') openChat();
+    else if (m === 'codex') openCodexChat();
+    else if (m === 'claudeTerm') openTerminal();
+    else if (m === 'codexTerm') openCodex();
     else if (m === 'browser') openBrowser();
     else if (m === 'refresh') refresh();
     else if (m && typeof m === 'object' && typeof m.hide === 'string') { hidden.set(m.hide, Date.now()); lastStamp = ''; refresh(true); post(); }
@@ -417,7 +435,9 @@ new EventSource('/events?t=${web}').onmessage = (e) => dispatchEvent(new Message
     // Config de routage et skills du projet : hors du dossier des transcripts surveillé par fs.watch.
     ...['**/.claude/{vigie-routing.json,skills/**}', new vscode.RelativePattern(vscode.Uri.file(path.join(home, '.claude')), '{vigie-routing.json,settings.json,skills/**,vigie/usage.json}')]
       .map((g) => { const w = vscode.workspace.createFileSystemWatcher(g); const lf = () => later(true); w.onDidChange(lf); w.onDidCreate(lf); w.onDidDelete(lf); return w; }),
-    vscode.window.onDidCloseTerminal((t) => { if (t === terminal) terminal = null; }),
+    // Codex installé pendant que VS Code tourne : revérifié quand la fenêtre reprend le focus.
+    vscode.window.onDidChangeWindowState((w) => { if (w.focused && codexCli !== (codexCli = hasCodex())) post(); }),
+    vscode.window.onDidCloseTerminal((t) => { if (t === terminal) terminal = null; if (t === codexTerm) codexTerm = null; }),
   );
   // Copie du routeur à jour après une mise à jour de l'extension.
   if (fs.existsSync(ROUTER)) try { syncRouter(); } catch (e) { console.error('Vigie', e); }

@@ -29,7 +29,7 @@ function parseFile(file) {
   const msgs = new Map(); // message.id -> { model, usage }
   const skills = new Set();
   const events = [];
-  let todos = [], sessionId = null, start = '', anon = 0, context = 0, lastPrompt = '', done = false, handedBack = false; // done : tour terminé (réponse finale ou interruption)
+  let todos = [], sessionId = null, start = '', anon = 0, context = 0, lastPrompt = '', done = false, handedBack = false, cleared = ''; // done : tour terminé (réponse finale ou interruption)
   const origin = { idx: 0, mem: 0, mcp: 0, skill: 0, tool: 0, conv: 0 }; // caractères, convertis en tokens plus bas
   const len = (x) => (typeof x === 'string' ? x.length : JSON.stringify(x ?? '').length);
   // Images : leur base64 ne reflète pas leur coût (≈ 1 500 tokens pour une capture), on compte un forfait en caractères.
@@ -54,6 +54,8 @@ function parseFile(file) {
       const c = e.message.content;
       for (const b of Array.isArray(c) ? c : []) if (b?.type === 'tool_result') { const n = size(b.content); origin.tool += n; const ev = byId.get(b.tool_use_id); if (ev) ev.tok += n; }
       if (e.isMeta && byId.has(e.sourceToolUseID)) byId.get(e.sourceToolUseID).tok += len(c);
+      // Ouverte par /clear (avant toute réponse) : la session remplacée a cessé d'écrire à cet instant.
+      if (!cleared && !msgs.size && typeof c === 'string' && c.includes('<command-name>/clear</command-name>')) cleared = e.timestamp || '';
       if (e.isMeta) origin.skill += len(c); // contenu d'une skill chargée, sortie de commande
       else if (typeof c === 'string') origin.conv += c.length;
       else for (const b of Array.isArray(c) ? c : []) if (b?.type === 'text') origin.conv += b.text.length;
@@ -106,7 +108,7 @@ function parseFile(file) {
     add(totals, t);
     add(byModel[model] = byModel[model] || zero(), t);
   }
-  return { sessionId, start, spawns, totals, byModel, skills: [...skills], boot: [...boot.values()], todos, requests: msgs.size, events, context, lastPrompt, done,
+  return { sessionId, start, spawns, totals, byModel, skills: [...skills], boot: [...boot.values()], todos, requests: msgs.size, events, context, lastPrompt, done, cleared,
     cost: usd, priced, origin: Object.fromEntries(Object.entries(origin).map(([k, v]) => [k, Math.round(v / 3.5)])) };
 }
 
@@ -142,7 +144,7 @@ function parseSession(file) {
   for (const a of agents) { delete a.spawns; delete a.spawnedBy; }
   events.sort((a, b) => (a.t < b.t ? 1 : -1));
   return { sessionId, start: main.start, models: Object.keys(byModel), totals, byModel, agents, skills: [...skills], leadSkills: main.skills, leadModels: Object.keys(main.byModel), boot: main.boot, todos: main.todos, requests,
-    context: main.context, lastPrompt: main.lastPrompt, done: main.done, cost: usd, priced, leadCost: main.cost, origin: main.origin, events: capPerAgent(events) };
+    context: main.context, lastPrompt: main.lastPrompt, done: main.done, cleared: main.cleared, cost: usd, priced, leadCost: main.cost, origin: main.origin, events: capPerAgent(events) };
 }
 
 // Plafond par agent (pas global) : un agent ancien garde son historique même quand d'autres sont bavards. events triés récent → ancien.
@@ -153,6 +155,9 @@ function capPerAgent(events, n = 100) {
 
 // Conversations parallèles du même projet réunies : chacune devient un agent « lead » suivi de ses sous-agents (arbre, depth),
 // leurs compteurs s'additionnent ; prompt, plan et contexte viennent de la plus récemment active. list : sessions avec mtime.
+// Après /clear, l'ancienne conversation reste « active » 10 min : on la retire si sa dernière écriture coïncide (±2 s) avec un /clear.
+const dropCleared = (list) => list.filter((x) => !list.some((y) => y !== x && y.cleared && Math.abs(Date.parse(y.cleared) - x.mtime) < 2000));
+
 function mergeSessions(list) {
   if (!list.length) return null;
   const cl = list.filter((s) => s.kind !== 'codex'), cur = (cl.length ? cl : list).reduce((a, b) => (b.mtime > a.mtime ? b : a)); // prompt, plan, contexte : de Claude d'abord
@@ -232,7 +237,7 @@ function listSkills(home, cwd) {
   return [...out.values()].map((k) => { const m = skillfile.read(k.file); return { ...k, description: m.description, hidden: m.hidden }; });
 }
 
-module.exports = { capPerAgent, parseSession, mergeSessions, findSessions, findLatestSession, projectDir, listSkills };
+module.exports = { capPerAgent, dropCleared, parseSession, mergeSessions, findSessions, findLatestSession, projectDir, listSkills };
 
 if (require.main === module) {
   const f = process.argv[2];
