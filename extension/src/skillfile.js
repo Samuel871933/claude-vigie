@@ -44,8 +44,10 @@ function write(file, { name, description, hidden, body }) {
 // tmp au nom aléatoire créé en exclusif ('wx') : un lien symbolique planté dans un dépôt au nom du tmp n'est jamais suivi.
 function atomic(file, data) {
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  // Mode du fichier remplacé gardé (ex. 0600 d'une config qui contient un jeton).
+  let mode; try { mode = fs.statSync(file).mode & 0o777; } catch { /* fichier neuf */ }
   fs.writeFileSync(tmp, data, { flag: 'wx' });
-  try { fs.renameSync(tmp, file); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
+  try { if (mode !== undefined) fs.chmodSync(tmp, mode); fs.renameSync(tmp, file); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
 }
 
 module.exports = { read, write, atomic };

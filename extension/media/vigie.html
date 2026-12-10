@@ -67,7 +67,18 @@
   /* En direct */
   .top{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:10px 12px}
   .top .sp{flex:1}
-  .web .top button,.web #classify{display:none}
+  .web .top button,.web #classify,.web #e-raw{display:none}
+  #e-new,#e-close{display:none}
+  /* Navigateur : l'éditeur de skill s'ouvre en tiroir à droite, le dashboard reste derrière. */
+  body.web #e-new{display:block;margin:0 0 var(--g)}
+  body.web.ed #ed-v{display:block;position:fixed;top:0;right:0;bottom:0;width:min(var(--edw,760px),100vw);max-width:none;overflow-y:auto;z-index:10;background:var(--bg);border-left:1px solid var(--line);box-shadow:-8px 0 24px #0008}
+  body.web #e-close{display:block;float:right;margin-left:8px}
+  /* Poignées : glisser la bordure de l'arbre des skills ou de l'éditeur, largeur gardée dans le navigateur. */
+  .grip{display:none;position:fixed;top:0;bottom:0;width:7px;margin-left:-3px;cursor:col-resize;z-index:11;touch-action:none}
+  .grip:hover,.grip.drag{background:color-mix(in srgb,var(--acc) 45%,transparent)}
+  body.web.ed #g-ed{display:block;left:calc(100vw - min(var(--edw,760px),100vw))}
+  body.drag{user-select:none;cursor:col-resize}
+  body.web #e-files a{pointer-events:none;color:inherit;text-decoration:none}
   /* Barres de défilement aux couleurs du thème (fines, discrètes, plus visibles au survol). */
   *{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
   *:hover{scrollbar-color:#3a4250 transparent}
@@ -96,7 +107,8 @@
   body.web #tl-v .ev{grid-template-columns:58px minmax(0,1fr) auto}body.web #tl-v .ev .ag{display:none}
   body.web .tl{padding:0 4px 0 0;max-height:min(480px,55vh);overflow-y:auto;scrollbar-gutter:stable}
   @media(min-width:900px){
-    body.web{grid-template-columns:380px minmax(0,1fr)}
+    body.web{grid-template-columns:var(--sk,380px) minmax(0,1fr)}
+    body.web #g-sk{display:block;left:var(--sk,380px)}
     body.web #skills-v{order:0;position:sticky;top:0;height:100vh;overflow-y:auto;border-right:1px solid var(--line);background:color-mix(in srgb,var(--panel) 45%,var(--bg))}
   }
   .agent .up{color:var(--mute);font-weight:400;margin-right:4px}
@@ -104,7 +116,9 @@
   .top button:hover{border-color:var(--acc)}
   /* Onglet d'éditeur (large) : bandeau d'état en haut, Agents en colonne principale, le reste en colonne latérale. */
   .cols{display:block}
-  @media(min-width:760px){
+  /* Largeur du dashboard lui-même, pas de la fenêtre : dans le navigateur, l'arbre des skills redimensionnable en prend une partie. */
+  #live-v{container-type:inline-size}
+  @container (min-width:760px){
     body.v-live .cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,380px);gap:0;align-items:start}
     body.v-live .side .card{margin-left:0} /* écart entre colonnes = marge des cartes (12 px), comme sur les bords */
     body.v-live .main,body.v-live .side{min-width:0}
@@ -115,8 +129,9 @@
     body.v-live #c-tok .meter{grid-column:2;grid-row:1/4}
   }
   /* Écran large : les messages passent à droite des agents, pour des lignes moins longues. */
-  @media(min-width:1200px){
-    body.v-live .card:has(#mail:not(:empty)){display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 16px;align-items:start}
+  @container (min-width:1150px){
+    /* rows auto 1fr : la hauteur des messages ne pousse pas les agents vers le milieu. */
+    body.v-live .card:has(#mail:not(:empty)){display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto 1fr;gap:0 16px;align-items:start}
     body.v-live .card:has(#mail:not(:empty)) > .sub{grid-column:1}
     body.v-live #mail{grid-column:2;grid-row:1/3;margin-top:0;padding:0 0 0 16px;border-top:0;border-left:1px solid var(--line)}
   }
@@ -127,13 +142,14 @@
   .lim-old .lim{opacity:.5}
   /* Messages entre agents */
   #mail:empty{display:none}
+  body.v-live #mail{max-height:300px;overflow-y:auto;scrollbar-gutter:stable;padding-right:4px}
   #mail{margin-top:10px;padding-top:8px;border-top:1px solid var(--line);font-size:12px}
   #mail .mh{color:var(--mute);font-size:11px;margin-bottom:6px}
   #mail .who{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px}
-  #mail .who span{font:10.5px var(--mono);border:1px solid var(--line);border-radius:99px;padding:0 8px;color:var(--mute)}
-  #mail .who span.act{color:var(--status);background:var(--acc);border-color:var(--acc)}
+  #mail .who span{font:10.5px var(--mono);border:1px solid color-mix(in srgb,var(--a) 50%,var(--line));border-radius:99px;padding:0 8px;color:var(--a)}
+  #mail .who span.act{color:var(--status);background:var(--a);border-color:var(--a)}
   #mail .who span.act::before{content:"● "}
-  #mail .msg{display:grid;grid-template-columns:auto 1fr;gap:0 8px;padding:3px 4px;border-bottom:1px dashed var(--line)}
+  #mail .msg{display:grid;grid-template-columns:auto 1fr;gap:0 8px;padding:3px 4px 3px 8px;border-bottom:1px dashed var(--line);border-left:2px solid var(--a)}
   #mail .msg:last-child{border-bottom:0}
   #mail .msg.new{animation:mailnew 2.4s ease-out}
   #mail .msg b{font:600 11px var(--mono);white-space:nowrap}
@@ -232,7 +248,9 @@
 </head>
 <body class="v-{{view}}">
 
+<div class="grip" id="g-sk" title="Glisser pour élargir l'arbre des skills"></div><div class="grip" id="g-ed" title="Glisser pour élargir l'éditeur"></div>
 <div id="skills-v">
+  <button class="btn" id="e-new">+ Nouvelle skill</button>
   <div class="legend">
     <span>✦</span><span>Claude décide seul (description)</span>
     <span>🔑</span><span>routée : chargée quand un mot-clé apparaît</span>
@@ -245,7 +263,7 @@
 
 <div id="live-v">
   <div class="top"><span class="pill" id="state">aucune session</span><span id="models"></span><span class="sp"></span>
-    <button id="web" title="Ouvrir ce dashboard dans le navigateur (mis à jour en direct)">Navigateur ↗</button><button id="term" title="Aller au chat Claude Code">Chat Claude</button><button id="cterm" title="Lancer claude dans un terminal">Terminal Claude</button><button id="codex" title="Aller au chat Codex">Chat Codex</button><button id="xterm" title="Lancer codex dans un terminal" hidden>Terminal Codex</button><button id="gchat" title="Aller au chat Gemini Code Assist" hidden>Chat Gemini</button><button id="gterm" title="Lancer gemini dans un terminal" hidden>Terminal Gemini</button><button id="refresh" title="Rafraîchir">↻</button></div>
+    <button id="web" title="Ouvrir ce dashboard dans le navigateur (mis à jour en direct)">Navigateur ↗</button><button id="term" title="Aller au chat Claude Code">Chat Claude</button><button id="cterm" title="Lancer claude dans un terminal">Terminal Claude</button><span id="agentBtns" style="display:contents"></span><button id="refresh" title="Rafraîchir">↻</button></div>
   <div class="card" id="c-tok">
     <div class="sub"><span title="Entrée + écriture en cache + sortie, sans le cache relu">Tokens de la session (hors cache relu)</span><span id="req"></span></div>
     <div class="big" id="tok">0</div>
@@ -293,6 +311,7 @@
 <div id="tl-v"><div class="sub" id="tlh"></div><div class="ttabs" id="ttabs"></div><div class="ro" id="ro"></div><div class="tl" id="tl"></div></div>
 
 <div id="ed-v">
+  <button class="btn ghost" id="e-close" title="Fermer l'éditeur (le texte non enregistré est perdu)">✕ Fermer</button>
   <div class="path" id="e-path"></div>
   <label>name <small>minuscules, chiffres, tirets</small><input id="e-name"></label>
   <label>description <small>en mode auto, c'est ce texte que Claude lit à chaque requête pour décider</small><textarea id="e-desc" rows="3"></textarea></label>
@@ -325,11 +344,9 @@ const COLORS = ['--acc', '--acc2', '--c3', '--c1', '--c2', '--c4', '--warn', '--
 const ICON = { projet: '📁', utilisateur: '👤' };
 
 $('term').onclick = () => vscode.postMessage('terminal');
-$('codex').onclick = () => vscode.postMessage('codex');
 $('cterm').onclick = () => vscode.postMessage('claudeTerm');
-$('xterm').onclick = () => vscode.postMessage('codexTerm');
-$('gchat').onclick = () => vscode.postMessage('gemini');
-$('gterm').onclick = () => vscode.postMessage('geminiTerm');
+// Boutons des autres agents (src/agents.js) : Chat si leur extension VS Code est là, Terminal si leur CLI est trouvé.
+$('agentBtns').onclick = (e) => { const b = e.target.closest('button'); if (b) vscode.postMessage({ [b.dataset.act]: b.dataset.kind }); };
 $('web').onclick = () => vscode.postMessage('browser');
 $('refresh').onclick = () => vscode.postMessage('refresh');
 let pOpen = false; const evOpen = new Set(); // dépliés : survivent aux rafraîchissements
@@ -450,18 +467,23 @@ function renderMail(d) {
   ms.forEach((x) => [x.from, x.to].forEach((n) => { if (n && n !== 'tous') last[n] = Math.max(last[n] || 0, at(x)); }));
   const ago = (t) => { const s = Math.max(0, Math.round((d.now - t) / 1000)); return s < 60 ? 'à l\'instant' : s < 3600 ? `il y a ${Math.round(s / 60)} min` : new Date(t).toTimeString().slice(0, 5); };
   const fresh = (x) => seenMail && !seenMail.has(key(x));
+  // Couleur stable par nom d'agent (même nom → même couleur à chaque rendu).
+  const hue = (n) => { let h = 0; for (const c of n) h = (h * 31 + c.charCodeAt(0)) >>> 0; return COLORS[h % COLORS.length]; };
+  const nm = (n) => (n === 'tous' ? 'tous' : `<span style="color:var(${hue(n)})">${esc(n)}</span>`);
   $('mail').innerHTML = `<div class="mh">Messages entre agents${m.up ? '' : ' · boîte aux lettres arrêtée'}</div>` +
     (m.up ? '' : '<div class="none">Le serveur de messagerie ne tourne pas (port ' + esc(m.port) + ').</div>') +
-    (ms.length ? `<div class="who">${Object.entries(last).map(([n, t]) => { const on = d.now - t < 12e4; return `<span class="${on ? 'act' : ''}" title="${on ? 'Actif il y a moins de 2 min' : 'Inactif'}">${esc(n)}${on ? '<span class="sr" style="position:absolute;left:-9999px"> (actif)</span>' : ''}</span>`; }).join('')}</div>` +
-      ms.slice(-20).reverse().map((x) => `<div class="msg${fresh(x) ? ' new' : ''}" title="${esc(`${x.from} → ${x.to} : ${x.text}`)}"><b>${esc(x.from)} → ${esc(x.to === 'tous' ? 'tous' : x.to)}</b><time>${esc(ago(at(x)))}</time><p>${esc(x.text)}</p></div>`).join('')
-      : (m.up ? '<div class="none">Aucun message. Les agents peuvent s\'écrire avec les outils MCP « vigie » : envoyer, lire, qui.</div>' : ''));
+    (ms.length ? `<div class="who">${Object.entries(last).map(([n, t]) => { const on = d.now - t < 12e4; return `<span class="${on ? 'act' : ''}" style="--a:var(${hue(n)})" title="${on ? 'Actif il y a moins de 2 min' : 'Inactif'}">${esc(n)}${on ? '<span class="sr" style="position:absolute;left:-9999px"> (actif)</span>' : ''}</span>`; }).join('')}</div>` +
+      ms.slice(-20).reverse().map((x) => `<div class="msg${fresh(x) ? ' new' : ''}" style="--a:var(${hue(x.from)})" title="${esc(`${x.from} → ${x.to} : ${x.text}`)}"><b>${nm(x.from)} → ${nm(x.to)}</b><time>${esc(ago(at(x)))}</time><p>${esc(x.text)}</p></div>`).join('')
+      : (m.up ? '<div class="none">Aucun message. Les agents peuvent s\'écrire avec les outils MCP « vigie » : envoyer, lire, attendre (la réponse), qui.</div>' : ''));
   seenMail = new Set(ms.map(key));
 }
 
 function renderLive(d, agents) {
   const s = d.session, t = s?.totals || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, total = sum(t);
   const live = s && d.now - s.mtime < LIVE;
-  $('xterm').hidden = !d.clis?.codex; $('gterm').hidden = !d.clis?.gemini; $('gchat').hidden = !d.geminiExt;
+  const ab = (d.agents || []).flatMap((a) => [a.chat && `<button data-act="chat" data-kind="${esc(a.kind)}" title="Aller au chat ${esc(a.label)}">Chat ${esc(a.label)}</button>`,
+    a.term && `<button data-act="term" data-kind="${esc(a.kind)}" title="Lancer ${esc(a.kind)} dans un terminal">Terminal ${esc(a.label)}</button>`]).filter(Boolean).join('');
+  if ($('agentBtns').innerHTML !== ab) $('agentBtns').innerHTML = ab;
   $('state').className = 'pill' + (live ? ' live' : '');
   $('state').textContent = !s ? 'aucune session' : live ? 'session Claude Code' : 'session au repos';
   $('models').innerHTML = (s?.models || []).map((m) => `<span class="pill">${esc(m)}</span>`).join(' ');
@@ -580,6 +602,20 @@ function renderEditor(k) {
   $('e-cost').textContent = listCostTxt();
   toast('');
 }
+// Largeurs : --sk (arbre, depuis la gauche) et --edw (éditeur, depuis la droite), bornées pour garder le dashboard visible.
+const W = { sk: (x) => Math.min(Math.max(x, 220), innerWidth - 420), edw: (x) => Math.min(Math.max(innerWidth - x, 360), innerWidth - 120) };
+for (const k in W) { const v = vscode.web && +localStorage.getItem('vigie.' + k); if (v) document.body.style.setProperty('--' + k, v + 'px'); }
+[['g-sk', 'sk'], ['g-ed', 'edw']].forEach(([id, k]) => {
+  const g = $(id);
+  g.onpointerdown = (e) => { g.setPointerCapture(e.pointerId); g.classList.add('drag'); document.body.classList.add('drag'); };
+  g.onpointermove = (e) => { if (g.hasPointerCapture(e.pointerId)) document.body.style.setProperty('--' + k, W[k](e.clientX) + 'px'); };
+  g.onpointerup = g.onpointercancel = () => { g.classList.remove('drag'); document.body.classList.remove('drag');
+    localStorage.setItem('vigie.' + k, parseInt(document.body.style.getPropertyValue('--' + k)) || ''); };
+  g.ondblclick = () => { document.body.style.removeProperty('--' + k); localStorage.removeItem('vigie.' + k); }; // double-clic : largeur par défaut
+});
+$('e-new').onclick = () => vscode.postMessage('new');
+const closeEd = () => document.body.classList.remove('ed');
+$('e-close').onclick = closeEd;
 $('e-mode').onchange = $('e-desc').oninput = () => ($('e-cost').textContent = listCostTxt());
 $('ed-v').onclick = (e) => {
   const id = e.target.id;
@@ -609,7 +645,7 @@ function render() {
 window.addEventListener('message', (e) => {
   const d = e.data;
   if (!d || typeof d !== 'object') return;
-  if (d.editor) return renderEditor(d.editor);
+  if (d.editor) { document.body.classList.add('ed'); return renderEditor(d.editor); }
   if (d.toast !== undefined) return toast(d.toast, d.error);
   if (d.tested) return renderTested(d.tested);
   if (d.ui) { if (d.ui.hov) { hov = d.ui.hov; relight(); } if (d.ui.focus) { focus = d.ui.focus; render(); } return; }

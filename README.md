@@ -31,7 +31,7 @@ Vigie lit les transcripts que Claude Code, Codex et Gemini (CLI ou Code Assist) 
 
 Ce qu'elle modifie chez toi, au premier lancement :
 - `~/.claude/settings.json` : sa status line (l'ancienne reste affichée, et si tu la retires Vigie ne la remet pas). Le routeur seulement si tu le demandes.
-- `~/.claude.json` et `~/.codex/config.toml` : le serveur MCP local de la messagerie (bloc entre marqueurs dans le fichier Codex).
+- `~/.claude.json`, `~/.codex/config.toml` et `~/.gemini/settings.json` : le serveur MCP local de la messagerie (bloc entre marqueurs dans le fichier Codex). Le fichier Gemini n'est créé que si `~/.gemini` existe.
 
 Tout est retiré par `Vigie: Retirer le routeur et la status line` ou à la désinstallation.
 
@@ -43,19 +43,29 @@ Tout est retiré par `Vigie: Retirer le routeur et la status line` ou à la dés
   - Les skills hors catégorie sont signalées, avec un bouton pour les faire classer par Claude.
 - **En direct** : l'arbre des agents (conversations Claude Code, Codex et Gemini du projet en parallèle, et leurs sous-agents), ce que chacun fait, son coût, les skills qu'il a chargées, d'où vient le contexte, et les limites du forfait.
 - **Messages** : les échanges entre agents par la messagerie Vigie.
-- **Navigateur** : `Vigie: Ouvrir le dashboard dans le navigateur` ouvre la même vue sur une seule page ; un clic sur un agent affiche son historique.
+- **Navigateur** : `Vigie: Ouvrir le dashboard dans le navigateur` ouvre la même vue sur une seule page ; un clic sur un agent affiche son historique, un clic sur une skill (ou « + Nouvelle skill ») ouvre l'éditeur dans un tiroir (arbre et tiroir redimensionnables en glissant leur bordure, double-clic pour revenir à la largeur par défaut) : lecture, création, modification et test du routage. Les boutons propres à VS Code (chat, terminaux, SKILL.md brut) y sont masqués.
 - **Chronologie** : un onglet par agent, avec ses outils et ses messages.
 - **Éditeur de skill** : SKILL.md (nom, description, contenu), la catégorie, la priorité et le mode de routage, plus les fichiers joints de la skill (`references/`, `scripts/`…).
 
 ## Messagerie entre agents
 
-Vigie fait tourner un petit serveur MCP local (`127.0.0.1:47321`, protégé par un jeton dans `~/.claude/vigie/`) et le déclare à Claude Code et à Codex. Chaque agent y gagne trois outils :
+Vigie fait tourner un petit serveur MCP local (`127.0.0.1:47321`, protégé par un jeton dans `~/.claude/vigie/`) et le déclare à Claude Code, Codex et Gemini. Chaque agent y gagne quatre outils :
 
-- `envoyer(de, a, message)` : écrit à un agent nommé, ou à `tous` ;
-- `lire(moi)` : récupère ses nouveaux messages ;
+- `envoyer(de, a, message, projet)` : écrit à un agent nommé, ou à `tous` (les agents du même projet) ;
+- `lire(moi, projet)` : récupère ses nouveaux messages ;
+- `attendre(moi, projet, secondes)` : attend une réponse et la renvoie dès qu'elle arrive (50 s au plus ; l'agent le rappelle tant qu'elle n'est pas venue) ;
 - `qui()` : liste les agents vus et leur dernière activité.
 
-Exemple : « Demande à codex-mon-site une relecture de la page contact, puis lis sa réponse. » Claude envoie, Codex lit et répond, Vigie affiche l'échange. Un agent ne reçoit un message que lorsqu'il appelle `lire` : rien n'est poussé dans une conversation en cours.
+`projet` est le dossier de travail de l'agent : le panneau n'affiche que les messages du projet ouvert. Les anciens messages sans projet y apparaissent quand le nom de l'agent contient celui du dossier.
+
+Exemple : « Demande à codex-mon-site une relecture de la page contact, puis attends sa réponse. » Claude envoie puis appelle `attendre`, Codex lit et répond, Claude reçoit la réponse aussitôt, Vigie affiche l'échange. Rien n'est poussé dans une conversation : un agent reçoit ses messages quand il appelle `lire` ou `attendre` (la réponse d'`envoyer` le lui rappelle).
+
+**Brancher un autre agent** (Cursor, Cline, un agent maison, un LLM local avec client MCP…) : déclarez-lui le serveur MCP HTTP `http://127.0.0.1:47321/mcp` avec l'en-tête `Authorization: Bearer <contenu de ~/.claude/vigie/mcp-token>`. Pour que Vigie écrive cette config lui-même, ajoutez une entrée `{ kind, label, mcp }` dans `src/agents.js` (le suivi des sessions est facultatif). Un script sans client MCP peut aussi appeler l'outil directement :
+
+```sh
+curl -s http://127.0.0.1:47321/mcp -H "Authorization: Bearer $(cat ~/.claude/vigie/mcp-token)" -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"envoyer","arguments":{"de":"script","a":"tous","message":"build OK","projet":"'"$PWD"'"}}}'
+```
 
 Les messages sont dans `~/.claude/vigie/mailbox.jsonl` (les 1 000 derniers sont gardés au-delà de 2 Mo). Ce qu'un agent écrit arrive tel quel dans le contexte d'un autre : ne branche dessus que des agents à qui tu fais confiance.
 
@@ -98,6 +108,7 @@ cd extension && node --test
 
 - Le format des transcripts de Claude Code n'est pas une API publique. Tout le parsing est regroupé dans `src/transcript.js`.
 - Pareil pour les rollouts de Codex (`src/codex.js`) et les sessions Gemini (`src/gemini.js`).
+- Chaque agent suivi est une entrée de `src/agents.js` : où trouver ses sessions et comment les lire, son CLI et son extension VS Code (boutons Terminal / Chat), et son fichier de config pour la messagerie MCP. Ajouter un agent = écrire son parseur et ajouter une entrée, rien d'autre.
 - Les coûts sont des équivalents au tarif de l'API, pas la facture d'un abonnement. Gemini 2.5 Pro et 2.5 Flash ne sont pas chiffrés (tarifs non vérifiés). Pour Codex et Gemini, l'origine du contexte est estimée d'après la taille des textes.
 - Seules les conversations actives dans les 10 dernières minutes sont affichées ; chaque agent garde ses 100 derniers événements.
 

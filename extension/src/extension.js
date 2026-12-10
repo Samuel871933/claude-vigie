@@ -4,9 +4,8 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const http = require('http');
-const { parseCodex, findCodexSessions } = require('./codex');
-const { parseGemini, findGeminiSessions } = require('./gemini');
-const { parseSession, mergeSessions, dropCleared, findSessions, projectDir, listSkills } = require('./transcript');
+const AGENTS = require('./agents');
+const { mergeSessions, dropCleared, projectDir, listSkills } = require('./transcript');
 const { loadRouting, readRouting, route, configFile } = require('./router');
 const skillfile = require('./skillfile');
 const mailbox = require('./mailbox');
@@ -38,12 +37,13 @@ function activate(ctx) {
     try { nvm = fs.readdirSync(path.join(h, '.nvm', 'versions', 'node')).map((v) => path.join(h, '.nvm', 'versions', 'node', v, 'bin')); } catch { /* pas de nvm */ }
     return [...(process.env.PATH || '').split(path.delimiter), ...['.local/bin', '.npm-global/bin', '.bun/bin', '.volta/bin'].map((d) => path.join(h, d)), '/usr/local/bin', '/opt/homebrew/bin', ...nvm]
       .some((d) => d && [cmd, `${cmd}.cmd`, `${cmd}.exe`].some((n) => fs.existsSync(path.join(d, n)))); };
-  const findClis = () => ({ codex: hasCli('codex'), gemini: hasCli('gemini') });
-  let clis = findClis();
-  const geminiExt = () => !!vscode.extensions.getExtension('google.geminicodeassist');
-  const data = () => ({ project: cwd(), session, skills, routing, hooked, limits, clis, geminiExt: geminiExt(), route: route(routing, session?.lastPrompt),
+  // Boutons Chat <agent> (extension VS Code installée) et Terminal <agent> (CLI trouvé), d'après src/agents.js.
+  const findAgents = () => AGENTS.filter((a) => a.cli || a.chat).map((a) => ({ kind: a.kind, label: a.label,
+    chat: !!(a.chat && vscode.extensions.getExtension(a.chat.ext)), term: !!(a.cli && hasCli(a.cli)) }));
+  let agents = findAgents();
+  const data = () => ({ project: cwd(), session, skills, routing, hooked, limits, agents, route: route(routing, session?.lastPrompt),
     routes: Object.fromEntries((session?.agents || []).map((a) => [a.id, route(routing, a.lastPrompt)])), now: Date.now(),
-    mail: { port: mailbox.PORT, up: mailUp, messages: mailbox.recent(os.homedir(), 100) } });
+    mail: { port: mailbox.PORT, up: mailUp, messages: cwd() ? mailbox.recent(os.homedir(), 1000).filter((m) => mailbox.inProject(m, path.resolve(cwd()))).slice(-100) : [] } });
   const post = () => { const d = data(); views.forEach((v) => v.webview.postMessage(d)); if (clients.size) { const m = `data: ${JSON.stringify(d)}\n\n`; clients.forEach((c) => c.write(m)); } };
   // Écriture atomique (tmp + rename) : un plantage en cours d'écriture ne doit jamais tronquer settings.json.
   // realpath : un settings.json symlinké (dotfiles) reste un lien, on écrit sa cible.
@@ -90,13 +90,10 @@ function activate(ctx) {
   // Les actions de l'utilisateur (enregistrer, installer, bouton ↻) appellent refresh() et relisent tout.
   let stale, needFull = false;
   function refresh(light) {
-    ensureWatch(); ensureDirWatch(path.join(os.homedir(), '.codex', 'sessions')); ensureDirWatch(path.join(os.homedir(), '.gemini', 'tmp'));
+    ensureWatch(); AGENTS.forEach((a) => a.watch && ensureDirWatch(path.join(os.homedir(), a.watch)));
     try {
       // Conversations du projet actives depuis moins de 10 min (plusieurs Claude en parallèle) : réunies dans une seule vue.
-      const fs_ = cwd() ? findSessions(projectsDir, cwd(), LIVE) : [];
-      const cx = cwd() ? findCodexSessions(os.homedir(), cwd(), LIVE) : [];
-      const gm = cwd() ? findGeminiSessions(os.homedir(), cwd(), LIVE) : [];
-      const files = [...fs_.map((f) => [f, parseSession]), ...cx.map((f) => [f, parseCodex]), ...gm.map((f) => [f, parseGemini])];
+      const files = cwd() ? AGENTS.filter((a) => a.find).flatMap((a) => a.find(os.homedir(), cwd(), LIVE).map((f) => [f, a.parse])) : [];
       const ks = files.map(([f]) => stamp(f)), k = ks.join('||');
       // Empreinte posée avant le parse : un transcript qui fait planter n'est réessayé qu'à sa prochaine écriture, l'ancienne session reste affichée.
       if (k !== lastStamp) { lastStamp = k; const next = new Map();
@@ -236,8 +233,6 @@ function activate(ctx) {
   const hasChat = () => !!vscode.extensions.getExtension('anthropic.claude-code');
   // Chat Claude Code officiel s'il est installé, sinon `claude` dans un terminal.
   const openChat = () => (hasChat() ? run('claude-vscode.focus') : openTerminal());
-  // Panneau de l'extension Codex s'il est installé, sinon `codex` dans un terminal.
-  const openCodexChat = () => (vscode.extensions.getExtension('openai.chatgpt') ? run('chatgpt.openSidebar') : openCli('codex'));
 
   // Pas d'API pour écrire dans le chat Claude Code : prompt dans le presse-papier, ou tapé (sans Entrée) dans le terminal claude.
   async function classify(names) {
@@ -276,6 +271,7 @@ function activate(ctx) {
       if (req.headers.host !== `127.0.0.1:${server.address().port}` || !same(u.searchParams.get('t') || '', token)) return res.writeHead(403).end();
       const h = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' };
       if (u.pathname === '/') return res.writeHead(200, { ...h, 'content-type': 'text/html; charset=utf-8' }).end(html('live', crypto.randomBytes(16).toString('hex'), token));
+      if (u.pathname === '/act' && req.method === 'POST') return act(req, res, h);
       if (u.pathname !== '/events') return res.writeHead(404).end();
       res.writeHead(200, { ...h, 'content-type': 'text/event-stream' }).write(`data: ${JSON.stringify(data())}\n\n`);
       clients.add(res);
@@ -288,10 +284,26 @@ function activate(ctx) {
     });
   }
 
+  // Actions du navigateur : seulement l'éditeur de skills (lecture, création, modification, essai). Les réponses reviennent dans la réponse HTTP.
+  // JSON exigé : un autre site ne peut l'envoyer sans pré-vol CORS, que ce serveur ne valide jamais.
+  // Seule la clé retenue est relayée : { test, chat } ne doit pas atteindre une autre branche d'onMessage.
+  const webMsg = (m) => { if (m === 'new' || m === 'refresh') return m; const k = m && typeof m === 'object' && ['edit', 'save', 'copy', 'test'].find((x) => x in m); return k ? { [k]: m[k] } : null; };
+  function act(req, res, h) {
+    if (!/^application\/json\b/.test(req.headers['content-type'] || '')) return res.writeHead(415).end();
+    let body = '';
+    req.on('data', (c) => { body += c; if (body.length > 2e6) req.destroy(); });
+    req.on('end', () => {
+      const out = [];
+      try { const m = webMsg(JSON.parse(body)); if (m) onMessage({ web: true, webview: { postMessage: (x) => out.push(x) } }, m); } catch { return res.writeHead(400).end(); }
+      res.writeHead(200, { ...h, 'content-type': 'application/json' }).end(JSON.stringify(out));
+    });
+  }
+
   // Éditeur de skill : un seul panneau réutilisé, formulaire SKILL.md + entrée de vigie-routing.json.
   const NAME = /^[a-z0-9-]{1,64}$/;
   let panel = null;
-  function editSkill(name) {
+  // web : vue du navigateur, qui reçoit le formulaire à la place du panneau VS Code.
+  function editSkill(name, web) {
     const k = name && skills.find((x) => x.name === name);
     if (name && !k) return;
     const r = (k && routing?.skills?.[k.name]) || { cat: 'dev', prio: 2, mode: 'routee', keywords: [] };
@@ -302,6 +314,7 @@ function activate(ctx) {
       .map((e) => path.relative(path.dirname(k.file), path.join(e.parentPath || e.path, e.name))).filter((x) => x !== 'SKILL.md').sort(); } catch { /* dossier illisible */ }
     const msg = { editor: { name: k?.name || '', isNew: !k, source: k?.source || 'projet', file: k?.file || '', readonly: !!k?.source.startsWith('plugin'), extra,
       description: f.description, body: f.body, routing: r, categories: Object.keys(routing?.categories || {}).length ? routing.categories : DEFAULT_CATS } };
+    if (web) return web.webview.postMessage(msg);
     if (!panel) {
       panel = vscode.window.createWebviewPanel('vigie.editor', 'Skill', { viewColumn: vscode.ViewColumn.Active, preserveFocus: true }, { enableScripts: true, localResourceRoots: [], retainContextWhenHidden: true });
       panel.webview.html = html('editor', crypto.randomBytes(16).toString('hex'));
@@ -314,8 +327,8 @@ function activate(ctx) {
   }
 
   // Le formulaire vient de la webview : tout est revalidé ici avant d'écrire sur le disque.
-  function saveSkill(f) {
-    const fail = (t) => panel?.webview.postMessage({ toast: t, error: true });
+  function saveSkill(f, web) {
+    const to = web || panel, fail = (t) => to?.webview.postMessage({ toast: t, error: true });
     f.name = String(f.name || '');
     const isNew = !skills.some((x) => x.name === f.name);
     const k = skills.find((x) => x.name === f.name);
@@ -340,41 +353,40 @@ function activate(ctx) {
     cfg.skills[f.name] = { cat: String(f.cat || 'dev'), prio: Math.min(3, Math.max(1, +f.prio || 2)), mode, keywords };
     writeJson(cf, cfg);
     refresh();
-    editSkill(f.name);
-    panel?.webview.postMessage({ toast: `Écrit : ${file.replace(os.homedir(), '~')}\n+ ${short}${hidden ? '\n(masquée à Claude : disable-model-invocation)' : ''}` });
+    editSkill(f.name, web);
+    to?.webview.postMessage({ toast: `Écrit : ${file.replace(os.homedir(), '~')}\n+ ${short}${hidden ? '\n(masquée à Claude : disable-model-invocation)' : ''}` });
   }
 
   // Copie le dossier d'une skill de plugin dans le projet (les plugins sont écrasés à chaque mise à jour).
-  function copySkill(name) {
+  function copySkill(name, web) {
     const k = skills.find((x) => x.name === name);
     const base = name.replace(/^[^:]+:/, '');
     if (!k || !cwd() || !/^[\w.-]+$/.test(base) || /^\.+$/.test(base)) return; // nom venu d'un plugin : jamais de / ni de ..
     const dest = path.join(cwd(), '.claude', 'skills', base);
-    if (fs.existsSync(dest)) return panel?.webview.postMessage({ toast: `Existe déjà : ${dest}`, error: true });
+    if (fs.existsSync(dest)) return (web || panel)?.webview.postMessage({ toast: `Existe déjà : ${dest}`, error: true });
     fs.cpSync(path.dirname(k.file), dest, { recursive: true });
     refresh();
-    editSkill(path.basename(dest));
+    editSkill(path.basename(dest), web);
   }
 
   // Messages des webviews (vues latérales et éditeur).
   function onMessage(v, m) {
+    const web = v.web && v;
     if (m === 'ready') v.webview.postMessage(v === panel && panel.pending ? panel.pending : data());
     else if (m === 'terminal') openChat();
-    else if (m === 'codex') openCodexChat();
     else if (m === 'claudeTerm') openTerminal();
-    else if (m === 'codexTerm') openCli('codex');
-    else if (m === 'gemini') run('cloudcode.gemini.chatView.focus');
-    else if (m === 'geminiTerm') openCli('gemini');
+    else if (m && typeof m === 'object' && AGENTS.some((a) => a.kind === m.chat && a.chat)) run(AGENTS.find((a) => a.kind === m.chat).chat.command);
+    else if (m && typeof m === 'object' && AGENTS.some((a) => a.kind === m.term && a.cli)) openCli(AGENTS.find((a) => a.kind === m.term).cli);
     else if (m === 'browser') openBrowser();
     else if (m === 'refresh') refresh();
     else if (m && typeof m === 'object' && typeof m.hide === 'string') { hidden.set(m.hide, Date.now()); lastStamp = ''; refresh(true); post(); }
     else if (m === 'install') installRouter();
     else if (m === 'limits') installLimits();
-    else if (m === 'new') editSkill(null);
+    else if (m === 'new') editSkill(null, web);
     else if (m?.classify) classify(m.classify);
-    else if (m?.edit) editSkill(m.edit);
-    else if (m?.save) saveSkill(m.save);
-    else if (m?.copy) copySkill(m.copy);
+    else if (m?.edit) editSkill(m.edit, web);
+    else if (m?.save) saveSkill(m.save, web);
+    else if (m?.copy) copySkill(m.copy, web);
     else if (m?.extra) { const k = skills.find((x) => x.name === m.extra[0]), d = k && path.dirname(k.file), f = d && path.resolve(d, m.extra[1]);
       if (f && f.startsWith(d + path.sep)) vscode.window.showTextDocument(vscode.Uri.file(f)); } // reste dans le dossier de la skill
     else if (m?.raw) { const k = skills.find((x) => x.name === m.raw); if (k) vscode.window.showTextDocument(vscode.Uri.file(k.file)); }
@@ -394,7 +406,11 @@ function activate(ctx) {
   const html = (view, nonce, web) => {
     let h = fs.readFileSync(path.join(ctx.extensionPath, 'media', 'vigie.html'), 'utf8').replaceAll('{{nonce}}', nonce).replaceAll('{{view}}', view);
     if (web) h = h.replace("default-src 'none';", "default-src 'none'; connect-src 'self';").replace('class="v-live"', 'class="v-live web"')
-      .replace('const vscode = acquireVsCodeApi();', `const vscode = { web: true, postMessage() {} };
+      .replace('const vscode = acquireVsCodeApi();', `const vscode = { web: true, postMessage(m) { // survol, onglets, 'ready' : propres à VS Code
+  if (m === 'ready' || (m && typeof m === 'object' && ('hov' in m || 'focus' in m))) return;
+  fetch('/act?t=${web}', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(m) }).then((r) => r.json())
+    .then((a) => a.forEach((d) => dispatchEvent(new MessageEvent('message', { data: d })))).catch(() => toast('Vigie injoignable : VS Code est-il ouvert ?', true));
+} };
 new EventSource('/events?t=${web}').onmessage = (e) => dispatchEvent(new MessageEvent('message', { data: JSON.parse(e.data) }));`);
     return h;
   };
@@ -444,7 +460,7 @@ new EventSource('/events?t=${web}').onmessage = (e) => dispatchEvent(new Message
     ...['**/.claude/{vigie-routing.json,skills/**}', new vscode.RelativePattern(vscode.Uri.file(path.join(home, '.claude')), '{vigie-routing.json,settings.json,skills/**,vigie/usage.json}')]
       .map((g) => { const w = vscode.workspace.createFileSystemWatcher(g); const lf = () => later(true); w.onDidChange(lf); w.onDidCreate(lf); w.onDidDelete(lf); return w; }),
     // CLI installé pendant que VS Code tourne : revérifié quand la fenêtre reprend le focus.
-    vscode.window.onDidChangeWindowState((w) => { if (!w.focused) return; const c = findClis(); if (JSON.stringify(c) !== JSON.stringify(clis)) { clis = c; post(); } }),
+    vscode.window.onDidChangeWindowState((w) => { if (!w.focused) return; const c = findAgents(); if (JSON.stringify(c) !== JSON.stringify(agents)) { agents = c; post(); } }),
     vscode.window.onDidCloseTerminal((t) => { if (t === terminal) terminal = null; for (const k in cliTerms) if (cliTerms[k] === t) delete cliTerms[k]; }),
   );
   // Copie du routeur à jour après une mise à jour de l'extension.

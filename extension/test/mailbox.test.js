@@ -37,8 +37,8 @@ test('JSON-RPC : initialize, tools/list, tools/call, notification, inconnu', () 
   const i = mb.rpc(h, { jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2024-11-05' } });
   assert.equal(i.result.protocolVersion, '2024-11-05');
   assert.equal(i.result.serverInfo.name, 'vigie');
-  assert.deepEqual(mb.rpc(h, { jsonrpc: '2.0', id: 2, method: 'tools/list' }).result.tools.map((t) => t.name), ['envoyer', 'lire', 'qui']);
-  assert.equal(call(h, 'envoyer', { de: 'a', a: 'b', message: 'x' }).result.content[0].text, 'Message envoyé.');
+  assert.deepEqual(mb.rpc(h, { jsonrpc: '2.0', id: 2, method: 'tools/list' }).result.tools.map((t) => t.name), ['envoyer', 'lire', 'attendre', 'qui']);
+  assert.equal(call(h, 'envoyer', { de: 'a', a: 'b', message: 'x' }).result.content[0].text, 'Message envoyé. Si tu attends une réponse, appelle « attendre » (moi, projet) : il rend la main dès qu\'elle arrive.');
   assert.equal(JSON.parse(call(h, 'lire', { moi: 'b' }).result.content[0].text)[0].text, 'x');
   assert.equal(mb.rpc(h, { jsonrpc: '2.0', method: 'notifications/initialized' }), null);
   assert.equal(mb.rpc(h, { jsonrpc: '2.0', id: 3, method: 'nope' }).error.code, -32601);
@@ -88,7 +88,7 @@ test('serveur HTTP : jeton et Host exigés, POST /mcp, GET 405', async (t) => {
   assert.equal((await req('POST', ok, 'pas json')).s, 400);
   const r = await req('POST', ok, '{"jsonrpc":"2.0","id":1,"method":"tools/list"}');
   assert.equal(r.s, 200);
-  assert.equal(JSON.parse(r.d).result.tools.length, 3);
+  assert.equal(JSON.parse(r.d).result.tools.length, 4);
 });
 
 test('rotate : garde les 1000 derniers, un curseur ne fait pas relire ni sauter de message', () => {
@@ -99,4 +99,65 @@ test('rotate : garde les 1000 derniers, un curseur ne fait pas relire ni sauter 
   assert.equal(mb.recent(home, 5000).length, 1000);
   mb.send(home, 'a', 'b', 'nouveau');
   assert.deepEqual(mb.read(home, 'b').map((m) => m.text), ['nouveau']);
+});
+
+test('install / remove : ~/.gemini/settings.json créé si Gemini est là, réglages gardés', () => {
+  const h = tmp();
+  assert.deepEqual(mb.install(h), []); // ni ~/.gemini ni ~/.codex : rien créé
+  assert.ok(!fs.existsSync(path.join(h, '.gemini')));
+  fs.mkdirSync(path.join(h, '.gemini'));
+  assert.deepEqual(mb.install(h), ['~/.gemini/settings.json']);
+  const f = path.join(h, '.gemini', 'settings.json');
+  assert.deepEqual(JSON.parse(fs.readFileSync(f, 'utf8')).mcpServers.vigie, { httpUrl: 'http://127.0.0.1:47321/mcp', headers: { Authorization: `Bearer ${mb.token(h)}` } });
+  fs.writeFileSync(f, JSON.stringify({ theme: 'x', mcpServers: { vigie: { command: 'autre' } } }));
+  mb.install(h);
+  assert.deepEqual(mb.remove(h), ['serveur MCP retiré de ~/.gemini/settings.json']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f, 'utf8')), { theme: 'x' });
+  fs.writeFileSync(f, JSON.stringify({ mcpServers: { vigie: { command: 'autre' } } }));
+  assert.deepEqual(mb.remove(h), []); // homonyme de l'utilisateur : gardé
+});
+
+test('projet : messages rangés par dossier, « tous » limité au projet', () => {
+  const h = tmp();
+  mb.send(h, 'claude-a', 'tous', 'x', '/p/alpha/');
+  mb.send(h, 'claude-b', 'tous', 'y', '/p/beta');
+  mb.send(h, 'codex-a', 'claude-a', 'z', '/p/alpha/sous');
+  fs.appendFileSync(mb.box(h), JSON.stringify({ t: 't', from: 'claude-gamma', to: 'codex', text: 'ancien' }) + '\n');
+  const all = mb.recent(h);
+  assert.deepEqual(all.filter((m) => mb.inProject(m, '/p/alpha')).map((m) => m.text), ['x', 'z']);
+  assert.deepEqual(all.filter((m) => mb.inProject(m, '/p/gamma')).map((m) => m.text), ['ancien']); // sans projet : d'après le nom
+  assert.deepEqual(mb.read(h, 'codex-a', '/p/alpha').map((m) => m.text), ['x']);
+  assert.deepEqual(mb.read(h, 'claude-a').map((m) => m.text), ['y', 'z']); // sans projet : tout « tous » reçu
+});
+
+test('attendre : rend la main dès qu\'un message arrive, sinon après le délai, rien perdu si le client est parti', async () => {
+  const h = tmp();
+  const t0 = Date.now(), p = mb.wait(h, 'codex-a', '/p/alpha', 5);
+  setTimeout(() => mb.send(h, 'claude-b', 'tous', 'autre projet', '/p/beta'), 10);
+  setTimeout(() => mb.send(h, 'claude-a', 'codex-a', 'réponse', '/p/alpha'), 30);
+  assert.deepEqual((await p).map((m) => m.text), ['réponse']);
+  assert.ok(Date.now() - t0 < 2000);
+  assert.deepEqual(await mb.wait(h, 'codex-a', '/p/alpha', 1), []); // rien : délai écoulé
+  const gone = mb.wait(h, 'codex-a', '/p/alpha', 5, () => true);
+  mb.send(h, 'claude-a', 'codex-a', 'gardé', '/p/alpha');
+  assert.deepEqual(await gone, []);
+  assert.deepEqual(mb.read(h, 'codex-a', '/p/alpha').map((m) => m.text), ['gardé']);
+  const r = await mb.rpc(h, { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'attendre', arguments: { moi: 'x', projet: '/p/alpha', secondes: 1 } } });
+  assert.match(r.result.content[0].text, /Rappelle « attendre »/);
+});
+
+test('cloisonnement : un curseur par projet, projet relatif refusé, attente libérée à la coupure, attentes plafonnées', async () => {
+  const h = tmp();
+  mb.send(h, 'x', 'tous', 'pour A', '/p/a');
+  mb.send(h, 'y', 'tous', 'pour B', '/p/b');
+  assert.deepEqual(mb.read(h, 'claude', '/p/b').map((m) => m.text), ['pour B']);
+  assert.deepEqual(mb.read(h, 'claude', '/p/a').map((m) => m.text), ['pour A']); // pas consommé par le « lire » de B
+  assert.throws(() => mb.read(h, 'claude', 'relatif'), /chemin absolu/);
+  assert.throws(() => mb.send(h, 'x', 'tous', 'm', 'relatif'), /chemin absolu/);
+  mb.read(h, 'z', '/p/a'); // boîte vidée : l'attente bloque vraiment
+  let cut; const t0 = Date.now(), p = mb.wait(h, 'z', '/p/a', 5, () => false, (f) => (cut = f));
+  cut(); assert.deepEqual(await p, []); assert.ok(Date.now() - t0 < 1000);
+  const many = Array.from({ length: 64 }, () => mb.wait(h, 'z', '/p/a', 1));
+  assert.throws(() => mb.wait(h, 'z', '/p/a', 1), /Trop d'attentes/);
+  await Promise.all(many);
 });

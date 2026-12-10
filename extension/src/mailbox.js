@@ -36,12 +36,26 @@ const recent = (home, n = 100) => all(home).slice(-n);
 // Entrées du réseau : chaînes non vides, noms ≤ 64, texte ≤ MAX_TEXT.
 const name = (v, k) => { if (typeof v !== 'string' || !v.trim() || v.trim().length > 64) throw new Error(`« ${k} » : nom attendu (texte non vide, 64 caractères max).`); return v.trim(); };
 
-function send(home, from, to, text) {
-  from = name(from, 'de'); to = name(to, 'a');
+// Dossier du projet de l'agent (chemin absolu) : sert à n'afficher que les messages du projet ouvert. Facultatif (anciens clients).
+const proj = (v) => { if (v === undefined || v === null || v === '') return undefined;
+  if (typeof v !== 'string' || !path.isAbsolute(v.trim())) throw new Error('« projet » : chemin absolu du dossier de travail attendu.');
+  return path.resolve(v.trim()); };
+// Message du projet `dir` : envoyé depuis ce dossier (ou un sous-dossier) ; sans projet (ancien message), un nom qui contient le nom du dossier.
+const inProject = (m, dir) => (m.project ? m.project === dir || m.project.startsWith(dir + path.sep) : [m.from, m.to].some((n) => n.includes(path.basename(dir))));
+
+// Message pour `me` : à son nom, ou à « tous » du même projet (sans projet connu : tous), jamais les siens.
+const forMe = (m, me, project) => (m.to === me || (m.to === 'tous' && !(project && m.project && m.project !== project))) && m.from !== me;
+// Agents bloqués dans « attendre » : réveillés par send() (même processus que le serveur), pas de relecture périodique.
+const waiters = new Set(), WAIT_MAX = 50, MAX_WAITERS = 64; // 50 s : sous le délai d'outil MCP par défaut de Codex (60 s)
+
+function send(home, from, to, text, project) {
+  from = name(from, 'de'); to = name(to, 'a'); project = proj(project);
   if (from === 'tous') throw new Error('« de » ne peut pas être « tous ».');
   if (typeof text !== 'string' || !text.trim() || text.length > MAX_TEXT) throw new Error(`« message » : texte non vide, ${MAX_TEXT} caractères max.`);
   fs.mkdirSync(dir(home), { recursive: true });
-  fs.appendFileSync(box(home), JSON.stringify({ t: new Date().toISOString(), from, to, text }) + '\n');
+  const msg = { t: new Date().toISOString(), from, to, text, project };
+  fs.appendFileSync(box(home), JSON.stringify(msg) + '\n');
+  for (const w of waiters) if (w.home === home && forMe(msg, w.me, w.project)) w.wake();
   try { if (fs.statSync(box(home)).size > MAX_BOX) rotate(home); } catch { /* rotation ratée : on garde tout */ }
 }
 
@@ -55,16 +69,36 @@ function rotate(home) {
   skillfile.atomic(cursors(home), JSON.stringify(cur));
 }
 
-// Messages pour `me` (ou « tous », hors les siens) depuis son curseur (nombre de messages déjà vus) ; le curseur avance.
-function read(home, me) {
-  me = name(me, 'moi');
+// Messages pour `me` (ou « tous » du même projet, hors les siens) depuis son curseur (nombre de messages déjà vus) ; le curseur avance.
+function read(home, me, project) {
+  me = name(me, 'moi'); project = proj(project);
   const msgs = all(home);
   let cur = {};
   try { cur = JSON.parse(fs.readFileSync(cursors(home), 'utf8')) || {}; } catch { /* aucun curseur */ }
-  const from = Math.min(Number.isInteger(cur[me]) ? cur[me] : 0, msgs.length);
-  cur[me] = msgs.length;
+  // Un curseur par (nom, projet) : un « lire » dans un projet ne consomme pas les messages d'un autre. Ancienne clé (nom seul) reprise.
+  const key = project ? `${me}\0${project}` : me, at = Number.isInteger(cur[key]) ? cur[key] : cur[me];
+  const from = Math.min(Number.isInteger(at) ? at : 0, msgs.length);
+  cur[key] = msgs.length;
+  fs.mkdirSync(dir(home), { recursive: true }); // premier « lire » avant tout message
   skillfile.atomic(cursors(home), JSON.stringify(cur));
-  return msgs.slice(from).filter((m) => (m.to === me || m.to === 'tous') && m.from !== me);
+  return msgs.slice(from).filter((m) => forMe(m, me, project));
+}
+
+// Comme read(), mais si rien n'est arrivé attend au plus `secs` secondes qu'un message arrive.
+// gone() : client parti (connexion coupée) → on ne lit pas, le message reste à lire au prochain appel.
+// onGone : appelée à la coupure de la connexion, libère l'attente tout de suite.
+function wait(home, me, project, secs, gone = () => false, onGone) {
+  me = name(me, 'moi'); project = proj(project);
+  const s = Math.min(WAIT_MAX, Math.max(1, Number(secs) || WAIT_MAX));
+  const now = read(home, me, project);
+  if (now.length) return Promise.resolve(now);
+  if (waiters.size >= MAX_WAITERS) throw new Error('Trop d\'attentes en cours : réessaie dans un moment.');
+  return new Promise((resolve) => {
+    const w = { home, me, project, wake: () => done(true) }, t = setTimeout(() => done(false), s * 1000);
+    function done(got) { clearTimeout(t); waiters.delete(w); resolve(got && !gone() ? read(home, me, project) : []); }
+    waiters.add(w);
+    onGone?.(() => done(false));
+  });
 }
 
 function who(home) {
@@ -75,22 +109,26 @@ function who(home) {
 
 const str = (d) => ({ type: 'string', description: d });
 const TOOLS = [
-  { name: 'envoyer', description: 'Envoie un message à un autre agent (Claude Code, Codex…) ou à « tous ». Choisis un nom stable pour toi, par exemple « claude-<projet> » ou « codex-<projet> », et réutilise-le à chaque appel.',
-    inputSchema: { type: 'object', properties: { de: str('Ton nom stable'), a: str('Nom du destinataire, ou « tous »'), message: str('Texte du message') }, required: ['de', 'a', 'message'] } },
+  { name: 'envoyer', description: 'Envoie un message à un autre agent (Claude Code, Codex, Gemini…) ou à « tous ». Si tu attends une réponse, appelle ensuite « attendre ». Choisis un nom stable pour toi, par exemple « claude-<projet> », « codex-<projet> » ou « gemini-<projet> », et réutilise-le à chaque appel.',
+    inputSchema: { type: 'object', properties: { de: str('Ton nom stable'), a: str('Nom du destinataire, ou « tous » (tous les agents du même projet)'), message: str('Texte du message'), projet: str('Chemin absolu de ton dossier de travail (le projet)') }, required: ['de', 'a', 'message', 'projet'] } },
   { name: 'lire', description: 'Lit les nouveaux messages qui te sont adressés (ou à « tous »). Appelle-le au début d\'une tâche, et quand tu attends une réponse.',
-    inputSchema: { type: 'object', properties: { moi: str('Ton nom stable') }, required: ['moi'] } },
+    inputSchema: { type: 'object', properties: { moi: str('Ton nom stable'), projet: str('Chemin absolu de ton dossier de travail (le projet)') }, required: ['moi', 'projet'] } },
+  { name: 'attendre', description: `Attend un message qui t'est adressé (ou à « tous ») et le renvoie dès qu'il arrive, au plus ${WAIT_MAX} s. Appelle-le après « envoyer » quand tu attends une réponse, et rappelle-le tant qu'elle n'est pas venue (ou reprends ton travail si elle n'est pas nécessaire).`,
+    inputSchema: { type: 'object', properties: { moi: str('Ton nom stable'), projet: str('Chemin absolu de ton dossier de travail (le projet)'), secondes: { type: 'number', description: `Attente maximale, ${WAIT_MAX} s par défaut et au plus` } }, required: ['moi', 'projet'] } },
   { name: 'qui', description: 'Liste les agents vus dans la boîte aux lettres, avec leur dernière activité.', inputSchema: { type: 'object', properties: {} } },
 ];
 
-function call(home, tool, a = {}) {
-  if (tool === 'envoyer') { send(home, a.de, a.a, a.message); return 'Message envoyé.'; }
-  if (tool === 'lire') { const r = read(home, a.moi); return r.length ? JSON.stringify(r) : 'Aucun nouveau message.'; }
+function call(home, tool, a = {}, ctx = {}) {
+  if (tool === 'envoyer') { send(home, a.de, a.a, a.message, a.projet); return 'Message envoyé. Si tu attends une réponse, appelle « attendre » (moi, projet) : il rend la main dès qu\'elle arrive.'; }
+  if (tool === 'attendre') return wait(home, a.moi, a.projet, a.secondes, ctx.gone, ctx.onGone).then((r) => (r.length ? JSON.stringify(r)
+    : 'Aucun message pour l\'instant. Rappelle « attendre » pour continuer à attendre la réponse, ou reprends ton travail si elle n\'est pas nécessaire.'));
+  if (tool === 'lire') { const r = read(home, a.moi, a.projet); return r.length ? JSON.stringify(r) : 'Aucun nouveau message.'; }
   if (tool === 'qui') return JSON.stringify(who(home));
   throw Object.assign(new Error('outil inconnu : ' + tool), { rpc: -32602 });
 }
 
-// JSON-RPC 2.0 : renvoie la réponse, ou null pour une notification (HTTP 202).
-function rpc(home, m) {
+// JSON-RPC 2.0 : renvoie la réponse, ou null pour une notification (HTTP 202) ; une promesse pour « attendre ».
+function rpc(home, m, ctx) {
   if (!m || typeof m !== 'object' || typeof m.method !== 'string') return { jsonrpc: '2.0', id: m?.id ?? null, error: { code: -32600, message: 'requête invalide' } };
   if (m.method.startsWith('notifications/') || m.id === undefined) return null;
   const ok = (result) => ({ jsonrpc: '2.0', id: m.id, result }), ko = (code, message) => ({ jsonrpc: '2.0', id: m.id, error: { code, message } });
@@ -99,8 +137,10 @@ function rpc(home, m) {
   if (m.method === 'ping') return ok({});
   if (m.method === 'tools/list') return ok({ tools: TOOLS });
   if (m.method === 'tools/call') {
-    try { return ok({ content: [{ type: 'text', text: call(home, p.name, p.arguments) }] }); }
-    catch (e) { return e.rpc ? ko(e.rpc, e.message) : ok({ content: [{ type: 'text', text: e.message }], isError: true }); }
+    const fail = (e) => (e.rpc ? ko(e.rpc, e.message) : ok({ content: [{ type: 'text', text: e.message }], isError: true }));
+    const wrap = (text) => ok({ content: [{ type: 'text', text }] });
+    try { const v = call(home, p.name, p.arguments, ctx); return typeof v === 'string' ? wrap(v) : v.then(wrap, fail); }
+    catch (e) { return fail(e); }
   }
   return ko(-32601, 'méthode inconnue : ' + m.method);
 }
@@ -119,61 +159,67 @@ function serve(home, port = PORT) {
       if (big) return;
       let m;
       try { m = JSON.parse(body); } catch { return res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'JSON invalide' } })); }
-      const r = Array.isArray(m) ? m.map((x) => rpc(home, x)).filter(Boolean) : rpc(home, m);
-      if (r === null || (Array.isArray(r) && !r.length)) return res.writeHead(202).end();
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(r));
+      let closed = false; res.on('close', () => { closed = true; });
+      const ctx = { gone: () => closed, onGone: (f) => res.on('close', f) };
+      Promise.all((Array.isArray(m) ? m : [m]).map((x) => rpc(home, x, ctx))).then((rs) => {
+        const r = Array.isArray(m) ? rs.filter(Boolean) : rs[0];
+        if (closed) return;
+        if (r === null || (Array.isArray(r) && !r.length)) return res.writeHead(202).end();
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(r));
+      });
     });
   });
   server.unref();
   return server;
 }
 
-// Config des clients : Claude Code (~/.claude.json, écrit par Claude Code lui-même : jamais réécrit s'il est illisible ni si rien ne change).
-const claudeFile = (home) => path.join(home, '.claude.json');
-function editClaude(home, fn) {
-  const f = claudeFile(home);
-  let c, raw;
-  try { raw = fs.readFileSync(f, 'utf8'); c = JSON.parse(raw); } catch { return false; }
-  if (!c || typeof c !== 'object' || Array.isArray(c)) return false;
-  if (!fn(c)) return false;
-  let t = f; try { t = fs.realpathSync(f); } catch { /* lien cassé */ }
-  skillfile.atomic(t, JSON.stringify(c, null, 2) + '\n');
-  return true;
-}
-
-// Codex : bloc entre marqueurs dans ~/.codex/config.toml (clés url / http_headers, doc officielle Codex MCP).
-const codexFile = (home) => path.join(home, '.codex', 'config.toml');
+// Config des agents (src/agents.js, champ mcp). Fichier illisible jamais réécrit, ni si rien ne change.
+// Fichier absent : créé seulement si mcp.create et que le dossier de l'agent existe (agent installé).
+// realpath : un fichier symlinké (dotfiles) reste un lien, on écrit sa cible.
 const BLOCK = /\n?# >>> vigie\n[\s\S]*?# <<< vigie\n?/;
-function editCodex(home, fn) {
-  const f = codexFile(home);
-  let s; try { s = fs.readFileSync(f, 'utf8'); } catch { if (!fs.existsSync(path.dirname(f))) return false; s = ''; } // pas de ~/.codex : Codex absent
-  const n = fn(s);
+function edit(home, m, fn) {
+  const f = path.join(home, m.file);
+  let s; try { s = fs.readFileSync(f, 'utf8'); } catch { if (!m.create || !fs.existsSync(path.dirname(f))) return false; s = ''; }
+  let n;
+  if (m.toml) n = fn(s);
+  else {
+    let c; try { c = JSON.parse(s === '' && m.create ? '{}' : s); } catch { return false; }
+    if (!c || typeof c !== 'object' || Array.isArray(c) || !fn(c)) return false;
+    n = JSON.stringify(c, null, 2) + '\n';
+  }
   if (n === s) return false;
-  let t = f; try { t = fs.realpathSync(f); } catch { /* lien cassé */ }
+  let t = f; try { t = fs.realpathSync(f); } catch { /* lien cassé ou fichier neuf */ }
   skillfile.atomic(t, n);
   return true;
 }
 
 function install(home) {
   const tk = token(home), done = [];
-  const entry = { type: 'http', url: URL_MCP, headers: { Authorization: `Bearer ${tk}` } };
-  if (editClaude(home, (c) => {
-    if (JSON.stringify(c.mcpServers?.vigie) === JSON.stringify(entry)) return false;
-    (c.mcpServers && typeof c.mcpServers === 'object' ? c.mcpServers : (c.mcpServers = {})).vigie = entry; return true;
-  })) done.push('~/.claude.json');
-  const block = `# >>> vigie\n[mcp_servers.vigie]\nurl = "${URL_MCP}"\nhttp_headers = { "Authorization" = "Bearer ${tk}" }\n# <<< vigie\n`;
-  if (editCodex(home, (s) => (BLOCK.test(s) ? s.replace(BLOCK, (x) => (x.startsWith('\n') ? '\n' : '') + block) : s + (s && !s.endsWith('\n') ? '\n' : '') + (s ? '\n' : '') + block))) done.push('~/.codex/config.toml');
+  for (const { mcp: m } of require('./agents')) {
+    if (!m) continue;
+    const ok = m.toml
+      ? edit(home, m, (s) => { const block = `# >>> vigie\n${m.toml(URL_MCP, tk)}# <<< vigie\n`;
+        return BLOCK.test(s) ? s.replace(BLOCK, (x) => (x.startsWith('\n') ? '\n' : '') + block) : s + (s && !s.endsWith('\n') ? '\n' : '') + (s ? '\n' : '') + block; })
+      : edit(home, m, (c) => { const entry = m.json(URL_MCP, tk);
+        if (JSON.stringify(c.mcpServers?.vigie) === JSON.stringify(entry)) return false;
+        (c.mcpServers && typeof c.mcpServers === 'object' ? c.mcpServers : (c.mcpServers = {})).vigie = entry; return true; });
+    if (ok) done.push('~/' + m.file);
+  }
   return done;
 }
 
 function remove(home) {
   const done = [];
-  if (editClaude(home, (c) => {
-    if (c.mcpServers?.vigie?.url !== URL_MCP) return false;
-    delete c.mcpServers.vigie; if (!Object.keys(c.mcpServers).length) delete c.mcpServers; return true;
-  })) done.push('serveur MCP retiré de ~/.claude.json');
-  if (editCodex(home, (s) => s.replace(BLOCK, ''))) done.push('serveur MCP retiré de ~/.codex/config.toml');
+  for (const { mcp: m } of require('./agents')) {
+    if (!m) continue;
+    // Seul un serveur « vigie » qui pointe vers Vigie est retiré (pas un homonyme de l'utilisateur).
+    const ok = m.toml ? edit(home, m, (s) => s.replace(BLOCK, ''))
+      : edit(home, m, (c) => {
+        if (!JSON.stringify(c.mcpServers?.vigie || '').includes(URL_MCP)) return false;
+        delete c.mcpServers.vigie; if (!Object.keys(c.mcpServers).length) delete c.mcpServers; return true; });
+    if (ok) done.push('serveur MCP retiré de ~/' + m.file);
+  }
   return done;
 }
 
-module.exports = { rotate, PORT, box, token, send, read, who, recent, rpc, serve, install, remove };
+module.exports = { inProject, wait, rotate, PORT, box, token, send, read, who, recent, rpc, serve, install, remove };

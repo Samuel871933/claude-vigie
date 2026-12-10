@@ -133,5 +133,19 @@ test('navigateur : 127.0.0.1 seulement, jeton et Host exigés, page live + flux 
   const { value } = await res.body.getReader().read();
   assert.match(Buffer.from(value).toString(), /^data: \{"project":/);
   ac.abort();
+  // Éditeur de skills depuis le navigateur : JSON + jeton exigés, réponses dans la réponse HTTP, actions VS Code refusées.
+  const act = (m, t = u.searchParams.get('t'), type = 'application/json') => fetch(`${u.origin}/act?t=${t}`, { method: 'POST', headers: { 'content-type': type }, body: JSON.stringify(m) });
+  assert.equal((await act({ edit: 'perso' }, 'faux')).status, 403);
+  assert.equal((await act({ edit: 'perso' }, undefined, 'text/plain')).status, 415);
+  const [ed] = await (await act({ edit: 'perso' })).json();
+  assert.equal(ed.editor.name, 'perso'); assert.match(ed.editor.body, /Corps perso/);
+  const n = panels.length;
+  const r = await (await act({ save: { name: 'web-skill', description: 'depuis le navigateur', cat: 'dev', prio: 2, mode: 'auto', keywords: '', body: 'Corps web' } })).json();
+  assert.equal(r[0].editor.name, 'web-skill'); assert.match(r[1].toast, /Écrit/);
+  assert.match(fs.readFileSync(path.join(cwd, '.claude', 'skills', 'web-skill', 'SKILL.md'), 'utf8'), /Corps web/);
+  assert.equal(panels.length, n, 'aucun panneau VS Code ouvert');
+  assert.deepEqual(await (await act('terminal')).json(), []);
+  assert.deepEqual(await (await act({ raw: 'perso' })).json(), []);
+  assert.deepEqual((await (await act({ test: { prompt: 'x' }, raw: 'perso', chat: 'codex' })).json()).map((x) => Object.keys(x)), [['tested']]); // clé passagère ignorée
   ctx.subscriptions.forEach((x) => x.dispose?.());
 });
