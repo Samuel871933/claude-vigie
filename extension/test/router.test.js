@@ -83,6 +83,7 @@ test('context : skill trop longue coupée mais balise fermante gardée', () => {
   assert.ok(txt.length <= 9000, `longueur ${txt.length}`);
   assert.match(txt, /<skill name="big" source="vigie-routing">[\s\S]*<\/skill>$/);
   assert.match(txt, /lis la suite dans .*big[\/\\]SKILL\.md/);
+  assert.match(txt, /Dossier de la skill : .*skills[\/\\]big\n/);
 });
 
 test('loadRouting : globale + projet, le projet gagne', () => {

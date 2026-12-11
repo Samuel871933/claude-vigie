@@ -69,9 +69,10 @@ function context(cfg, prompt, home, cwd, skip = new Set()) {
     // Chaque skill garde sa balise fermante (sinon Vigie ne la reconnaît plus dans le transcript) : on coupe le corps, pas le bloc.
     if (!k) return '';
     // Trop longue : début + chemin du fichier, pour que Claude lise la suite au lieu d'agir sur une skill coupée.
-    const b = body(k.file), max = Math.floor(MAX_CONTEXT / ids.length) - 250 - k.file.length - 80;
+    const b = body(k.file), max = Math.floor(MAX_CONTEXT / ids.length) - 250 - 2 * k.file.length - 110;
     const txt = b.length <= max ? b : `${b.slice(0, max)}\n[… skill coupée : lis la suite dans ${k.file} avant d'agir]`;
-    return `<skill name="${id}" source="vigie-routing">\n${txt}\n</skill>`;
+    // Dossier donné : les chemins relatifs de la skill (references/, scripts/) doivent rester lisibles.
+    return `<skill name="${id}" source="vigie-routing">\nDossier de la skill : ${path.dirname(k.file)}\n${txt}\n</skill>`;
   }).filter(Boolean);
   const txt = parts.length ? `Skills chargées par le routeur Vigie (mots-clés du prompt) :\n${parts.join('\n')}` : '';
   return txt.length > MAX_CONTEXT ? txt.slice(0, MAX_CONTEXT) + '\n[… tronqué]' : txt;
