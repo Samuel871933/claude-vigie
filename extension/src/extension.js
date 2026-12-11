@@ -471,13 +471,9 @@ new EventSource('/events?t=${web}').onmessage = (e) => dispatchEvent(new Message
       const dl = ['Téléchargements', 'Downloads'].map((d) => path.join(home, d)).find((d) => fs.existsSync(d)) || home;
       const uri = await vscode.window.showSaveDialog({ defaultUri: vscode.Uri.file(path.join(dl, `claude-config-${new Date().toISOString().slice(0, 10)}.tar.gz`)), filters: { 'Archive': ['tar.gz', 'tgz'] }, title: 'Exporter la config Claude Code' });
       if (!uri) return;
-      // Mémoires exclues par défaut : texte libre, on n'y détecte pas les mots de passe notés en clair.
-      const memo = { label: 'Inclure les mémoires des projets', description: 'peuvent contenir des mots de passe ou infos clients en clair', picked: false };
-      const opts = await vscode.window.showQuickPick([memo], { canPickMany: true, title: 'Options de l\'export', placeHolder: 'Valider avec Entrée (rien de coché = sans les mémoires)' });
-      if (!opts) return;
       try {
-        const m = require('./exportconfig').exportConfig(home, uri.fsPath, { version: ctx.extension.packageJSON.version, repository: ctx.extension.packageJSON.repository?.url }, { memory: opts.includes(memo) });
-        const b = await vscode.window.showInformationMessage(`Vigie : config exportée (${m.plugins.length} plugins${m.memory ? ', mémoires incluses' : ''}).`, 'Afficher');
+        const m = require('./exportconfig').exportConfig(home, uri.fsPath, { version: ctx.extension.packageJSON.version, repository: ctx.extension.packageJSON.repository?.url });
+        const b = await vscode.window.showInformationMessage(`Vigie : config exportée (${m.plugins.length} plugins).`, 'Afficher');
         if (b) vscode.commands.executeCommand('revealFileInOS', uri);
       } catch (e) { vscode.window.showErrorMessage('Vigie : export impossible : ' + e.message); }
     }),

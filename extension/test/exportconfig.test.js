@@ -23,49 +23,41 @@ function fakeHome() {
   return { home, H };
 }
 
-test('export : ni settings ni MCP, chemins rendus génériques, plugins en manifeste, .git exclu, mémoires sur demande', () => {
+test('export : setup seulement (ni settings, ni MCP, ni mémoires), chemins génériques, plugins en manifeste, .git exclu', () => {
   const { home } = fakeHome(), out = path.join(home, 'out');
-  const m = buildExport(home, out, { version: '9' }, { memory: true });
-  const none = buildExport(home, path.join(home, 'out2'));
-  const noMem = fs.existsSync(path.join(home, 'out2/memory')), noMemDoc = fs.readFileSync(path.join(home, 'out2/INSTALL.md'), 'utf8');
+  const m = buildExport(home, out, { version: '9' });
   const r = (f) => fs.readFileSync(path.join(out, f), 'utf8');
   const sh = r('install.sh'), files = fs.readdirSync(out);
   const leak = JSON.stringify(m) + sh + r('INSTALL.md');
   const skills = fs.readdirSync(path.join(out, 'skills'));
-  const mem = fs.readdirSync(path.join(out, 'memory')), git = fs.existsSync(path.join(out, 'skills/a/.git'));
-  const claude = r('CLAUDE.md'), memo = r(`memory/${mem[0]}/MEMORY.md`);
+  const git = fs.existsSync(path.join(out, 'skills/a/.git')), claude = r('CLAUDE.md');
   fs.rmSync(home, { recursive: true });
-  assert.ok(!files.includes('settings.json') && !files.includes('mcp.json'));
+  assert.deepEqual(files.sort(), ['CLAUDE.md', 'INSTALL.md', 'install.sh', 'manifest.json', 'skills']);
   assert.ok(!/sk-1|abc|X-Id|http:\/\/l/.test(leak));
   assert.equal(claude, 'Règle : lire __HOME__/notes.md');
-  assert.deepEqual(mem, ['__HOMEDIR__-proj']);
-  assert.equal(memo, '- voir __HOME__/proj');
   assert.ok(!git);
   assert.deepEqual(skills, ['a']);
-  assert.ok(!noMem && none.memory === false && noMemDoc.includes('non incluses'));
   assert.deepEqual(m.plugins, ['p@m']);
   assert.deepEqual(m.marketplaces, { m: 'https://g/m.git', loc: null });
   assert.ok(sh.includes("claude plugin marketplace add 'https://g/m.git'") && sh.includes("claude plugin install 'p@m'"));
   assert.ok(!sh.includes('mcp add-json'));
 });
 
-test('install.sh remet les chemins de la nouvelle machine, sauvegarde, ne touche pas aux mémoires existantes', () => {
+test('install.sh remet les chemins de la nouvelle machine et sauvegarde ce qu\'il remplace', () => {
   const { home } = fakeHome(), tgz = path.join(home, 'cfg.tar.gz');
-  exportConfig(home, tgz, {}, { memory: true });
+  exportConfig(home, tgz, {});
   const dest = fs.mkdtempSync(path.join(os.tmpdir(), 'vigie-dst-'));
   execFileSync('tar', ['-xzf', tgz, '-C', dest]);
-  const H2 = dest.replace(/[^a-zA-Z0-9]/g, '-'), c2 = path.join(dest, '.claude');
-  fs.mkdirSync(path.join(c2, `projects/${H2}-proj/memory`), { recursive: true });
-  fs.writeFileSync(path.join(c2, `projects/${H2}-proj/memory/MEMORY.md`), 'déjà là');
+  const c2 = path.join(dest, '.claude');
+  fs.mkdirSync(c2);
   fs.writeFileSync(path.join(c2, 'CLAUDE.md'), 'ancien');
   let code = 0;
   try { execFileSync('bash', [path.join(dest, 'cfg', 'install.sh')], { env: { HOME: dest, PATH: '/usr/bin:/bin' }, stdio: 'pipe' }); } catch (e) { code = e.status; }
-  const claude = fs.readFileSync(path.join(c2, 'CLAUDE.md'), 'utf8'), mem = fs.readFileSync(path.join(c2, `projects/${H2}-proj/memory/MEMORY.md`), 'utf8');
+  const claude = fs.readFileSync(path.join(c2, 'CLAUDE.md'), 'utf8');
   const bak = fs.readdirSync(c2).find((f) => f.startsWith('backup-import-'));
   const skill = fs.existsSync(path.join(c2, 'skills/a/SKILL.md'));
   fs.rmSync(home, { recursive: true }); fs.rmSync(dest, { recursive: true });
   assert.equal(code, 1); // pas de CLI claude dans ce PATH : s'arrête avant les plugins
   assert.equal(claude, `Règle : lire ${dest}/notes.md`);
-  assert.equal(mem, 'déjà là');
   assert.ok(bak && skill);
 });
