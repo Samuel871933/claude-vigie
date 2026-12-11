@@ -477,8 +477,7 @@ new EventSource('/events?t=${web}').onmessage = (e) => dispatchEvent(new Message
       if (!opts) return;
       try {
         const m = require('./exportconfig').exportConfig(home, uri.fsPath, { version: ctx.extension.packageJSON.version, repository: ctx.extension.packageJSON.repository?.url }, { memory: opts.includes(memo) });
-        const n = m.secretsRemoved.length;
-        const b = await vscode.window.showInformationMessage(`Vigie : config exportée (${m.plugins.length} plugins). ${n ? n + ' secret(s) retiré(s), listés dans INSTALL.md.' : ''}`, 'Afficher');
+        const b = await vscode.window.showInformationMessage(`Vigie : config exportée (${m.plugins.length} plugins${m.memory ? ', mémoires incluses' : ''}).`, 'Afficher');
         if (b) vscode.commands.executeCommand('revealFileInOS', uri);
       } catch (e) { vscode.window.showErrorMessage('Vigie : export impossible : ' + e.message); }
     }),

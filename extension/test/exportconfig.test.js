@@ -13,6 +13,8 @@ function fakeHome() {
   w('settings.json', JSON.stringify({ model: 'opus', env: { API_KEY: 'sk-1', DEBUG: '1' }, pluginConfigs: { x: { authToken: 'abc', author: 'moi' } } }));
   w('skills/a/SKILL.md', '---\nname: a\n---\n');
   w('skills/a/.git/HEAD', 'ref');
+  w('skills/.trash/x/SKILL.md', 'x');
+  w('skills/synced/y/SKILL.md', 'y');
   w('plugins/installed_plugins.json', JSON.stringify({ plugins: { 'p@m': [{ version: '1.0', gitCommitSha: 'c1' }] } }));
   w('plugins/known_marketplaces.json', JSON.stringify({ m: { source: { source: 'git', url: 'https://g/m.git' } }, loc: { source: { source: 'directory', path: '/x' } } }));
   const H = home.replace(/[^a-zA-Z0-9]/g, '-');
@@ -21,30 +23,30 @@ function fakeHome() {
   return { home, H };
 }
 
-test('export : secrets retirés, chemins rendus génériques, plugins en manifeste, .git exclu', () => {
+test('export : ni settings ni MCP, chemins rendus génériques, plugins en manifeste, .git exclu, mémoires sur demande', () => {
   const { home } = fakeHome(), out = path.join(home, 'out');
   const m = buildExport(home, out, { version: '9' }, { memory: true });
   const none = buildExport(home, path.join(home, 'out2'));
   const noMem = fs.existsSync(path.join(home, 'out2/memory')), noMemDoc = fs.readFileSync(path.join(home, 'out2/INSTALL.md'), 'utf8');
   const r = (f) => fs.readFileSync(path.join(out, f), 'utf8');
-  const st = JSON.parse(r('settings.json')), mcp = JSON.parse(r('mcp.json')), sh = r('install.sh');
+  const sh = r('install.sh'), files = fs.readdirSync(out);
+  const leak = JSON.stringify(m) + sh + r('INSTALL.md');
+  const skills = fs.readdirSync(path.join(out, 'skills'));
   const mem = fs.readdirSync(path.join(out, 'memory')), git = fs.existsSync(path.join(out, 'skills/a/.git'));
   const claude = r('CLAUDE.md'), memo = r(`memory/${mem[0]}/MEMORY.md`);
   fs.rmSync(home, { recursive: true });
-  assert.deepEqual(st.env, { API_KEY: '__A_REMPLIR__', DEBUG: '1' });
-  assert.deepEqual(st.pluginConfigs.x, { authToken: '__A_REMPLIR__', author: 'moi' });
-  assert.equal(mcp.s.headers['X-Id'], '__A_REMPLIR__');
-  assert.ok(!('oauthAccount' in mcp));
+  assert.ok(!files.includes('settings.json') && !files.includes('mcp.json'));
+  assert.ok(!/sk-1|abc|X-Id|http:\/\/l/.test(leak));
   assert.equal(claude, 'Règle : lire __HOME__/notes.md');
   assert.deepEqual(mem, ['__HOMEDIR__-proj']);
   assert.equal(memo, '- voir __HOME__/proj');
   assert.ok(!git);
+  assert.deepEqual(skills, ['a']);
   assert.ok(!noMem && none.memory === false && noMemDoc.includes('non incluses'));
   assert.deepEqual(m.plugins, ['p@m']);
   assert.deepEqual(m.marketplaces, { m: 'https://g/m.git', loc: null });
   assert.ok(sh.includes("claude plugin marketplace add 'https://g/m.git'") && sh.includes("claude plugin install 'p@m'"));
-  assert.ok(sh.includes('MCP s : secrets à remplir') && sh.includes(`add-json --scope user 't'`));
-  assert.ok(m.secretsRemoved.includes('settings.json : env.API_KEY') && m.secretsRemoved.includes('mcp.json : s.headers.X-Id'));
+  assert.ok(!sh.includes('mcp add-json'));
 });
 
 test('install.sh remet les chemins de la nouvelle machine, sauvegarde, ne touche pas aux mémoires existantes', () => {
