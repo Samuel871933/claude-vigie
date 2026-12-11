@@ -214,6 +214,26 @@ function findSessions(projectsDir, cwd, within = 0) {
 }
 const findLatestSession = (projectsDir, cwd) => findSessions(projectsDir, cwd)[0] || null;
 
+// Fenêtre sans dossier : cwd de la conversation la plus récente (tous projets) si elle a bougé depuis moins de `within` ms.
+// Le dossier du transcript dépend du cwd de départ : c'est le premier "cwd" du fichier qui compte.
+function latestCwd(projectsDir, within) {
+  let best = null;
+  try {
+    for (const d of fs.readdirSync(projectsDir)) {
+      let names; try { names = fs.readdirSync(path.join(projectsDir, d)); } catch { continue; }
+      for (const n of names) if (n.endsWith('.jsonl')) {
+        const f = path.join(projectsDir, d, n);
+        try { const t = fs.statSync(f).mtimeMs; if (!best || t > best.t) best = { f, t }; } catch { /* disparu */ }
+      }
+    }
+  } catch { return null; }
+  if (!best || Date.now() - best.t >= within) return null;
+  const buf = Buffer.alloc(65536), fd = fs.openSync(best.f, 'r');
+  try { fs.readSync(fd, buf, 0, buf.length, 0); } finally { fs.closeSync(fd); }
+  const m = buf.toString('utf8').match(/"cwd":("(?:[^"\\]|\\.)*")/);
+  return m ? JSON.parse(m[1]) : null;
+}
+
 // Skills installées : { name, source, file, description, hidden } (projet, utilisateur, plugin:<nom>). Plugins : dernière version en cache.
 function listSkills(home, cwd) {
   const out = new Map();
@@ -237,7 +257,7 @@ function listSkills(home, cwd) {
   return [...out.values()].map((k) => { const m = skillfile.read(k.file); return { ...k, description: m.description, hidden: m.hidden }; });
 }
 
-module.exports = { capPerAgent, dropCleared, parseSession, mergeSessions, findSessions, findLatestSession, projectDir, listSkills };
+module.exports = { capPerAgent, dropCleared, parseSession, mergeSessions, findSessions, findLatestSession, latestCwd, projectDir, listSkills };
 
 if (require.main === module) {
   const f = process.argv[2];

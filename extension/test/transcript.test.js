@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { capPerAgent, dropCleared, parseSession, mergeSessions, findSessions, findLatestSession, listSkills } = require('../src/transcript');
+const { capPerAgent, dropCleared, parseSession, mergeSessions, findSessions, findLatestSession, latestCwd, listSkills } = require('../src/transcript');
 
 const proj = path.join(__dirname, 'fixtures', 'proj');
 
@@ -218,4 +218,16 @@ test('dropCleared: /clear masque la conversation remplacée, pas les parallèles
   const other = { sessionId: 'other', mtime: Date.parse('2026-12-10T14:15:00Z') };
   assert.deepStrictEqual(dropCleared([old, neu, other]).map((s) => s.sessionId), ['new', 'other']);
   fs.rmSync(dir, { recursive: true });
+});
+
+test('latestCwd : premier cwd de la conversation la plus récente, null si trop vieille', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vigie-lc-'));
+  fs.mkdirSync(path.join(root, '-a')); fs.mkdirSync(path.join(root, '-b'));
+  fs.writeFileSync(path.join(root, '-a', 'x.jsonl'), '{"cwd":"/a"}\n');
+  fs.writeFileSync(path.join(root, '-b', 'y.jsonl'), '{"type":"x"}\n{"cwd":"/b \\"q\\""}\n{"cwd":"/b/sub"}\n');
+  const old = (Date.now() - 3600000) / 1000; fs.utimesSync(path.join(root, '-a', 'x.jsonl'), old, old);
+  assert.equal(latestCwd(root, 60000), '/b "q"');
+  fs.utimesSync(path.join(root, '-b', 'y.jsonl'), old, old);
+  assert.equal(latestCwd(root, 60000), null);
+  assert.equal(latestCwd(path.join(root, 'absent'), 60000), null);
 });

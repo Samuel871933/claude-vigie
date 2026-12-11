@@ -5,7 +5,7 @@ const path = require('path');
 const crypto = require('crypto');
 const http = require('http');
 const AGENTS = require('./agents');
-const { mergeSessions, dropCleared, projectDir, listSkills } = require('./transcript');
+const { mergeSessions, dropCleared, projectDir, listSkills, latestCwd } = require('./transcript');
 const { loadRouting, readRouting, route, configFile } = require('./router');
 const skillfile = require('./skillfile');
 const mailbox = require('./mailbox');
@@ -27,6 +27,10 @@ function activate(ctx) {
   const bar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left);
   bar.command = 'vigie.open';
   const cwd = () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  // Lecture seule (session affichée, skills, routage) : sans dossier ouvert, la dernière conversation active. Les écritures gardent cwd().
+  // Calculé une fois par rafraîchissement (parcourt tous les transcripts), relu ensuite.
+  let lastLive;
+  const liveCwd = () => cwd() || lastLive;
   const views = new Set();
   const DEFAULT_CATS = { dev: 'développement', tests: 'tests', docs: 'documentation', qualite: 'qualité', front: 'front' };
   let session = null, skills = [], routing = null, hooked = false, mailUp = false, mailServer = null, mailWatcher = null, limits = null, terminal = null, watcher, waitDir, timer;
@@ -41,9 +45,9 @@ function activate(ctx) {
   const findAgents = () => AGENTS.filter((a) => a.cli || a.chat).map((a) => ({ kind: a.kind, label: a.label,
     chat: !!(a.chat && vscode.extensions.getExtension(a.chat.ext)), term: !!(a.cli && hasCli(a.cli)) }));
   let agents = findAgents();
-  const data = () => ({ project: cwd(), session, skills, routing, hooked, limits, agents, route: route(routing, session?.lastPrompt),
+  const data = (lc = liveCwd()) => ({ project: lc, session, skills, routing, hooked, limits, agents, route: route(routing, session?.lastPrompt),
     routes: Object.fromEntries((session?.agents || []).map((a) => [a.id, route(routing, a.lastPrompt)])), now: Date.now(),
-    mail: { port: mailbox.PORT, up: mailUp, messages: cwd() ? mailbox.recent(os.homedir(), 1000).filter((m) => mailbox.inProject(m, path.resolve(cwd()))).slice(-100) : [] } });
+    mail: { port: mailbox.PORT, up: mailUp, messages: lc ? mailbox.recent(os.homedir(), 1000).filter((m) => mailbox.inProject(m, path.resolve(lc))).slice(-100) : [] } });
   const post = () => { const d = data(); views.forEach((v) => v.webview.postMessage(d)); if (clients.size) { const m = `data: ${JSON.stringify(d)}\n\n`; clients.forEach((c) => c.write(m)); } };
   // Écriture atomique (tmp + rename) : un plantage en cours d'écriture ne doit jamais tronquer settings.json.
   // realpath : un settings.json symlinké (dotfiles) reste un lien, on écrit sa cible.
@@ -71,9 +75,10 @@ function activate(ctx) {
   // fs.watch récursif (Linux : Node >= 20) pour couvrir les sous-agents. Le dossier n'existe qu'après
   // la première session Claude du projet : on réessaie à chaque rafraîchissement.
   function ensureWatch() {
-    if (disposed || watcher || !cwd()) return;
+    if (disposed || watcher) return;
     try {
-      watcher = fs.watch(projectDir(projectsDir, cwd()), { recursive: true }, later); watcher.on('error', () => { watcher.close(); watcher = null; });
+      // Sans dossier ouvert : tout ~/.claude/projects, la conversation suivie peut changer de projet.
+      watcher = fs.watch(cwd() ? projectDir(projectsDir, cwd()) : projectsDir, { recursive: true }, later); watcher.on('error', () => { watcher.close(); watcher = null; });
       waitDir?.close(); waitDir = null;
     } catch {
       // Pas encore de session : on guette la création du dossier du projet dans ~/.claude/projects (première session Claude).
@@ -94,7 +99,9 @@ function activate(ctx) {
     ensureWatch(); AGENTS.forEach((a) => a.watch && ensureDirWatch(path.join(os.homedir(), a.watch)));
     try {
       // Conversations du projet actives depuis moins de 10 min (plusieurs Claude en parallèle) : réunies dans une seule vue.
-      const files = cwd() ? AGENTS.filter((a) => a.find).flatMap((a) => a.find(os.homedir(), cwd(), LIVE).map((f) => [f, a.parse])) : [];
+      lastLive = cwd() ? undefined : latestCwd(projectsDir, LIVE) || undefined;
+      const live = liveCwd();
+      const files = live ? AGENTS.filter((a) => a.find).flatMap((a) => a.find(os.homedir(), live, LIVE).map((f) => [f, a.parse])) : [];
       const ks = files.map(([f]) => stamp(f)), k = ks.join('||');
       expiries = files.map(([f]) => fs.statSync(f).mtimeMs + LIVE);
       // Empreinte posée avant le parse : un transcript qui fait planter n'est réessayé qu'à sa prochaine écriture, l'ancienne session reste affichée.
@@ -106,7 +113,7 @@ function activate(ctx) {
         session = mergeSessions(dropCleared(all).filter((x) => !(x.mtime <= (hidden.get(x.sessionId) ?? hidden.get(x.parent) ?? -1)))); }
     } catch (e) { console.error('Vigie', e); }
     if (!light) {
-      try { skills = listSkills(os.homedir(), cwd()); routing = loadRouting(cwd()); } catch (e) { console.error('Vigie', e); }
+      try { skills = listSkills(os.homedir(), liveCwd()); routing = loadRouting(liveCwd()); } catch (e) { console.error('Vigie', e); }
     }
     try { const st = fs.readFileSync(userSettings, 'utf8'); const j = JSON.parse(st); hooked = Object.values(j.hooks || {}).some((l) => hasCmd(l, ROUTER)); } catch { hooked = false; }
     // Limites : relevé de l'API ou de la status line, le plus récent des deux.
@@ -460,6 +467,21 @@ new EventSource('/events?t=${web}').onmessage = (e) => dispatchEvent(new Message
       refresh();
     }),
     vscode.commands.registerCommand('vigie.newSkill', () => editSkill(null)),
+    vscode.commands.registerCommand('vigie.exportConfig', async () => {
+      const dl = ['Téléchargements', 'Downloads'].map((d) => path.join(home, d)).find((d) => fs.existsSync(d)) || home;
+      const uri = await vscode.window.showSaveDialog({ defaultUri: vscode.Uri.file(path.join(dl, `claude-config-${new Date().toISOString().slice(0, 10)}.tar.gz`)), filters: { 'Archive': ['tar.gz', 'tgz'] }, title: 'Exporter la config Claude Code' });
+      if (!uri) return;
+      // Mémoires exclues par défaut : texte libre, on n'y détecte pas les mots de passe notés en clair.
+      const memo = { label: 'Inclure les mémoires des projets', description: 'peuvent contenir des mots de passe ou infos clients en clair', picked: false };
+      const opts = await vscode.window.showQuickPick([memo], { canPickMany: true, title: 'Options de l\'export', placeHolder: 'Valider avec Entrée (rien de coché = sans les mémoires)' });
+      if (!opts) return;
+      try {
+        const m = require('./exportconfig').exportConfig(home, uri.fsPath, { version: ctx.extension.packageJSON.version, repository: ctx.extension.packageJSON.repository?.url }, { memory: opts.includes(memo) });
+        const n = m.secretsRemoved.length;
+        const b = await vscode.window.showInformationMessage(`Vigie : config exportée (${m.plugins.length} plugins). ${n ? n + ' secret(s) retiré(s), listés dans INSTALL.md.' : ''}`, 'Afficher');
+        if (b) vscode.commands.executeCommand('revealFileInOS', uri);
+      } catch (e) { vscode.window.showErrorMessage('Vigie : export impossible : ' + e.message); }
+    }),
     // Config de routage et skills du projet : hors du dossier des transcripts surveillé par fs.watch.
     ...['**/.claude/{vigie-routing.json,skills/**}', new vscode.RelativePattern(vscode.Uri.file(path.join(home, '.claude')), '{vigie-routing.json,settings.json,skills/**,vigie/usage.json}')]
       .map((g) => { const w = vscode.workspace.createFileSystemWatcher(g); const lf = () => later(true); w.onDidChange(lf); w.onDidCreate(lf); w.onDidDelete(lf); return w; }),
