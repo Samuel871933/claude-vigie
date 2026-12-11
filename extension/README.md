@@ -16,7 +16,7 @@ Le parseur (`src/transcript.js`) n'a pas besoin de VS Code :
 Le format des transcripts n'est pas une API publique : tout le parsing reste dans ce seul module.
 
 ## Routeur de skills
-`Vigie: Installer le routeur de skills` (ou le bouton de la carte « Routage des skills ») ajoute les hooks `UserPromptSubmit` et `PreToolUse` (sous-agents : skills ajoutées à leur prompt) dans `~/.claude/settings.json` et crée `~/.claude/vigie-routing.json` (un `.claude/vigie-routing.json` de projet le complète) :
+`Vigie: Installer le routeur de skills` (ou le bouton de la carte « Routage des skills ») ajoute les hooks `UserPromptSubmit`, `PreToolUse` et `SubagentStart` (sous-agents : `PreToolUse` note leur prompt sans modifier l’appel, `SubagentStart` ajoute les skills à leur contexte ; Vigie ne bloque ni ne réécrit aucun outil) dans `~/.claude/settings.json` et crée `~/.claude/vigie-routing.json` (un `.claude/vigie-routing.json` de projet le complète) :
 
 ```json
 { "categories": { "dev": "développement", "tests": "tests" },

@@ -49,6 +49,7 @@ test('installRouter: hook global vers ~/.claude/vigie, idempotent, config global
   const st = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'));
   assert.equal(st.hooks.UserPromptSubmit.length, 1);
   assert.equal(st.hooks.UserPromptSubmit[0].hooks[0].command, `node '${path.join(home, '.claude', 'vigie', 'router.js')}'`);
+  assert.equal(st.hooks.SubagentStart.length, 1);
   assert.equal(st.hooks.PreToolUse.length, 1);
   assert.equal(st.hooks.PreToolUse[0].matcher, 'Task|Agent');
   for (const n of ['router.js', 'transcript.js', 'skillfile.js', 'pricing.js']) assert.ok(fs.existsSync(path.join(home, '.claude', 'vigie', n)), n);

@@ -180,8 +180,8 @@ function activate(ctx) {
       if (fs.existsSync(userSettings)) return vscode.window.showErrorMessage('Vigie : ~/.claude/settings.json illisible, rien modifié. ' + e.message);
     }
     syncRouter();
-    // Prompt principal + lancement de sous-agent (nommé Agent depuis 2.1.x, Task avant).
-    for (const [ev, matcher] of [['UserPromptSubmit', undefined], ['PreToolUse', 'Task|Agent']]) {
+    // Prompt principal ; sous-agent : PreToolUse note son prompt (sans réécrire l'appel : ne bloque rien), SubagentStart injecte.
+    for (const [ev, matcher] of [['UserPromptSubmit', undefined], ['PreToolUse', 'Task|Agent'], ['SubagentStart', undefined]]) {
       const list = ((st.hooks ||= {})[ev] ||= []);
       if (!hasCmd(list, ROUTER)) list.push({ ...(matcher && { matcher }), hooks: [{ type: 'command', command: cmd(ROUTER) }] });
     }

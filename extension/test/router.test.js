@@ -41,18 +41,21 @@ test('hook: additionalContext depuis SKILL.md, silencieux sinon', () => {
   assert.equal(execFileSync('node', [path.join(__dirname, '..', 'src', 'router.js')], { input: 'pas du json' }).toString(), '');
 });
 
-test('hook PreToolUse: skill ajoutée au prompt du sous-agent, entrée complète conservée', () => {
+test('hook sous-agent : PreToolUse note le prompt sans réécrire l’appel, SubagentStart injecte, un prompt par agent', () => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'vigie-p-'));
   const d = path.join(cwd, '.claude', 'skills', 'pytest-patterns');
   fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(path.join(d, 'SKILL.md'), '---\nname: pytest-patterns\n---\nFixture client par module');
   fs.writeFileSync(path.join(cwd, '.claude', 'vigie-routing.json'), JSON.stringify(cfg));
-  const ti = { description: 'testeur', subagent_type: 'general-purpose', prompt: 'écris les tests' };
-  const out = hook({ hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: ti, cwd }, os.tmpdir());
-  assert.equal(out.hookSpecificOutput.updatedInput.subagent_type, 'general-purpose');
-  assert.match(out.hookSpecificOutput.updatedInput.prompt, /^écris les tests\n\n[\s\S]*Fixture client par module/);
-  assert.equal(hook({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'test' }, cwd }, os.tmpdir()), null);
-  assert.equal(hook({ hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { prompt: 'bonjour' }, cwd }, os.tmpdir()), null);
+  const session_id = 's' + Date.now();
+  const pre = (id, prompt, subagent_type) => hook({ hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_use_id: id, session_id, tool_input: { prompt, subagent_type }, cwd }, os.tmpdir());
+  assert.equal(pre('t1', 'bonjour', 'scout'), null); // jamais de réécriture
+  assert.equal(pre('t2', 'écris les tests'), null);
+  assert.equal(hook({ hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id, tool_input: { command: 'écris les tests' }, cwd }, os.tmpdir()), null);
+  const start = (agent_type) => hook({ hook_event_name: 'SubagentStart', agent_type, session_id, cwd }, os.tmpdir());
+  assert.equal(start('scout'), null); // « bonjour » : rien
+  assert.match(start('general-purpose').hookSpecificOutput.additionalContext, /Fixture client par module/);
+  assert.equal(start('general-purpose'), null); // déjà pris ; le Bash n'a rien déposé
 });
 
 test('hook: skill déjà injectée dans la session pas réinjectée, revient après compaction', () => {

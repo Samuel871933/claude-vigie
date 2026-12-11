@@ -83,12 +83,36 @@ module.exports = { loadRouting, readRouting, route, context, configFile, kws, in
 // UserPromptSubmit : { prompt } → additionalContext.
 // PreToolUse sur Agent/Task (sous-agent, qui n'a pas de UserPromptSubmit) : skills ajoutées à son prompt.
 // updatedInput remplace toute l'entrée : on renvoie tous les champs (SPIKE §2).
+// Prompt du sous-agent : SubagentStart ne le donne pas et le transcript parent n'est pas encore écrit à ce moment.
+// PreToolUse (avant le lancement) le dépose dans un fichier sans toucher à l'appel ; SubagentStart le prend (rename atomique : un seul preneur).
+// shortcut: deux agents parallèles du même type peuvent s'échanger leurs prompts si l'ordre de démarrage diffère ; sans gravité (skills seulement).
+const stashDir = (input) => path.join(os.tmpdir(), 'vigie-claims', String(input.session_id || 'x').replace(/[^\w-]/g, ''));
+const typeOf = (t) => String(t || 'general-purpose').replace(/[^\w:.-]/g, '_');
+function stash(input) {
+  const ti = input.tool_input || {}, dir = stashDir(input);
+  fs.mkdirSync(dir, { recursive: true });
+  const id = String(input.tool_use_id || Date.now()).replace(/[^\w-]/g, '');
+  fs.writeFileSync(path.join(dir, `${Date.now()}-${id}.${typeOf(ti.subagent_type)}.json`), JSON.stringify({ prompt: String(ti.prompt || '') }));
+}
+function subagentPrompt(input) {
+  const dir = stashDir(input), suffix = `.${typeOf(input.agent_type)}.json`;
+  let files = [];
+  try { files = fs.readdirSync(dir).filter((f) => f.endsWith(suffix)).sort(); } catch { return ''; }
+  for (const f of files) {
+    const taken = path.join(dir, f + '.taken');
+    try { fs.renameSync(path.join(dir, f), taken); } catch { continue; } // déjà pris par un autre agent
+    try { return JSON.parse(fs.readFileSync(taken, 'utf8')).prompt || ''; } catch { return ''; } finally { fs.rmSync(taken, { force: true }); }
+  }
+  return '';
+}
+
 function hook(input, home) {
   const { hook_event_name: ev, cwd } = input;
-  if (ev === 'PreToolUse') {
-    const ti = input.tool_input || {};
-    const txt = /^(Agent|Task)$/.test(input.tool_name) && context(loadRouting(cwd, home), ti.prompt, home, cwd);
-    return txt ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { ...ti, prompt: `${ti.prompt}\n\n${txt}` } } } : null;
+  // Vigie observe et route, il ne bloque jamais : plus de réécriture d'outil (updatedInput faisait refuser les appels parallèles en mode auto).
+  if (ev === 'PreToolUse') { if (/^(Agent|Task)$/.test(input.tool_name)) stash(input); return null; }
+  if (ev === 'SubagentStart') {
+    const txt = context(loadRouting(cwd, home), subagentPrompt(input), home, cwd);
+    return txt ? { hookSpecificOutput: { hookEventName: 'SubagentStart', additionalContext: txt } } : null;
   }
   // Comptes rendus de sous-agents et notifications de tâches passent aussi par UserPromptSubmit : ce ne sont pas des prompts de l'utilisateur.
   if (/<(agent-message|task-notification)[\s>]/.test(String(input.prompt || ''))) return null;
