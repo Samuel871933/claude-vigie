@@ -15,6 +15,9 @@ function fakeHome() {
   w('skills/a/.git/HEAD', 'ref');
   w('skills/.trash/x/SKILL.md', 'x');
   w('skills/synced/y/SKILL.md', 'y');
+  fs.writeFileSync(path.join(home, 'secret.txt'), 'clé');
+  fs.symlinkSync(home, path.join(c, 'skills/home'));
+  fs.symlinkSync(path.join(c, 'skills/a'), path.join(c, 'skills/lien'));
   w('plugins/installed_plugins.json', JSON.stringify({ plugins: { 'p@m': [{ version: '1.0', gitCommitSha: 'c1' }] } }));
   w('plugins/known_marketplaces.json', JSON.stringify({ m: { source: { source: 'git', url: 'https://g/m.git' } }, loc: { source: { source: 'directory', path: '/x' } } }));
   const H = home.replace(/[^a-zA-Z0-9]/g, '-');
@@ -36,7 +39,7 @@ test('export : setup seulement (ni settings, ni MCP, ni mémoires), chemins gén
   assert.ok(!/sk-1|abc|X-Id|http:\/\/l/.test(leak));
   assert.equal(claude, 'Règle : lire __HOME__/notes.md');
   assert.ok(!git);
-  assert.deepEqual(skills, ['a']);
+  assert.deepEqual(skills.sort(), ['a', 'lien']);
   assert.deepEqual(m.plugins, ['p@m']);
   assert.deepEqual(m.marketplaces, { m: 'https://g/m.git', loc: null });
   assert.ok(sh.includes("claude plugin marketplace add 'https://g/m.git'") && sh.includes("claude plugin install 'p@m'"));

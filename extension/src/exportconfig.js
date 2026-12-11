@@ -58,7 +58,11 @@ function buildExport(home, dir, vigie = {}) {
   fs.mkdirSync(dir, { recursive: true });
   // skills/synced : skills du compte claude.ai, retéléchargées à la connexion.
   const synced = path.join(c, 'skills', 'synced');
-  const copy = (from, to) => { if (fs.existsSync(from)) fs.cpSync(from, path.join(dir, to), { recursive: true, dereference: true, filter: (s) => !/[\\/](\.git|\.trash|node_modules)$/.test(s) && s !== synced }); };
+  // Liens suivis seulement s'ils restent dans ~/.claude : un lien vers ~/.ssh ou le home ne doit pas partir dans l'archive.
+  const inside = (s) => { try { const r = fs.realpathSync(s); return r === realC || r.startsWith(realC + path.sep); } catch { return false; } };
+  const realC = fs.realpathSync(c);
+  const keep = (s) => !/[\\/](\.git|\.trash|node_modules)$/.test(s) && s !== synced && (!fs.lstatSync(s).isSymbolicLink() || inside(s));
+  const copy = (from, to) => { if (fs.existsSync(from) && keep(from)) fs.cpSync(from, path.join(dir, to), { recursive: true, dereference: true, filter: keep }); };
   copy(path.join(c, 'CLAUDE.md'), 'CLAUDE.md');
   copy(path.join(c, 'vigie-routing.json'), 'vigie-routing.json');
   copy(path.join(c, 'agents'), 'agents');
