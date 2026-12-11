@@ -48,9 +48,20 @@ function route(cfg, prompt) {
 
 const body = (file) => fs.readFileSync(file, 'utf8').replace(/^---\n[\s\S]*?\n---\n?/, '').trim();
 
-// Texte injecté : contenu des SKILL.md retenus, tronqué au budget.
-function context(cfg, prompt, home, cwd) {
-  const { ids } = route(cfg, prompt);
+// Skills déjà injectées par le routeur dans ce transcript : pas réinjectées à chaque prompt (≈ 2 500 tokens chacune).
+// Après une compaction, seule la partie qui suit le dernier marqueur compte : la skill revient si le prompt la demande.
+// shortcut: marqueurs de compaction non observés dans les transcripts (aucune compaction) ; à vérifier si Claude Code en change.
+function injected(file) {
+  let t = '';
+  try { t = file ? fs.readFileSync(file, 'utf8') : ''; } catch { return new Set(); }
+  const cut = Math.max(t.lastIndexOf('"compact_boundary"'), t.lastIndexOf('"isCompactSummary":true'));
+  if (cut > 0) t = t.slice(cut);
+  return new Set([...t.matchAll(/<skill name=\\?"([\w:.-]+)\\?" source=\\?"vigie-routing/g)].map((m) => m[1]));
+}
+
+// Texte injecté : contenu des SKILL.md retenus (sauf ceux de skip, déjà dans la session), tronqué au budget.
+function context(cfg, prompt, home, cwd, skip = new Set()) {
+  const ids = route(cfg, prompt).ids.filter((id) => !skip.has(id));
   if (!ids.length) return '';
   const all = listSkills(home, cwd);
   const parts = ids.map((id) => {
@@ -66,7 +77,7 @@ function context(cfg, prompt, home, cwd) {
   return txt.length > MAX_CONTEXT ? txt.slice(0, MAX_CONTEXT) + '\n[… tronqué]' : txt;
 }
 
-module.exports = { loadRouting, readRouting, route, context, configFile, kws };
+module.exports = { loadRouting, readRouting, route, context, configFile, kws, injected };
 
 // Réponse du hook selon l'événement ; null = rien à ajouter.
 // UserPromptSubmit : { prompt } → additionalContext.
@@ -81,7 +92,7 @@ function hook(input, home) {
   }
   // Comptes rendus de sous-agents et notifications de tâches passent aussi par UserPromptSubmit : ce ne sont pas des prompts de l'utilisateur.
   if (/<(agent-message|task-notification)[\s>]/.test(String(input.prompt || ''))) return null;
-  const txt = context(loadRouting(cwd, home), input.prompt, home, cwd);
+  const txt = context(loadRouting(cwd, home), input.prompt, home, cwd, injected(input.transcript_path));
   return txt ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: txt } } : null;
 }
 

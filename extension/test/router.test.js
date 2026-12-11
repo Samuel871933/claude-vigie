@@ -55,6 +55,22 @@ test('hook PreToolUse: skill ajoutée au prompt du sous-agent, entrée complète
   assert.equal(hook({ hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { prompt: 'bonjour' }, cwd }, os.tmpdir()), null);
 });
 
+test('hook: skill déjà injectée dans la session pas réinjectée, revient après compaction', () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'vigie-d-'));
+  const d = path.join(cwd, '.claude', 'skills', 'api-design');
+  fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, 'SKILL.md'), '---\nname: api-design\n---\n# API\nRoutes au pluriel');
+  fs.writeFileSync(path.join(cwd, '.claude', 'vigie-routing.json'), JSON.stringify(cfg));
+  const tp = path.join(cwd, 't.jsonl');
+  const run = () => execFileSync('node', [path.join(__dirname, '..', 'src', 'router.js')], { input: JSON.stringify({ prompt: 'nouvel endpoint', cwd, transcript_path: tp }) }).toString();
+  const first = run();
+  assert.match(first, /Routes au pluriel/, 'transcript absent : injectée');
+  fs.writeFileSync(tp, JSON.stringify({ type: 'attachment', attachment: { type: 'hook_additional_context', content: JSON.parse(first).hookSpecificOutput.additionalContext } }) + '\n');
+  assert.equal(run(), '', 'déjà dans la session : rien');
+  fs.appendFileSync(tp, JSON.stringify({ type: 'user', isCompactSummary: true, message: { content: 'résumé' } }) + '\n');
+  assert.match(run(), /Routes au pluriel/, 'après compaction : réinjectée');
+});
+
 test('context : skill trop longue coupée mais balise fermante gardée', () => {
   const { context } = require('../src/router');
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'vigie-c-'));
