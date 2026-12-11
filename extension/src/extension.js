@@ -65,7 +65,8 @@ function activate(ctx) {
   };
   let parsed = new Map(); // empreinte d'un fichier → session analysée : seul le transcript modifié est relu
   let lastStamp = '', disposed = false, apiLimits = null, turns = null, asking = false, lastAsk = 0;
-  const hidden = new Map(); // sessionId → heure du masquage ; la conversation revient dès qu'elle écrit de nouveau
+  // sessionId → heure du masquage ; la conversation revient dès qu'elle écrit de nouveau. Gardé par projet pour survivre au rechargement.
+  const hidden = new Map(Object.entries(ctx.workspaceState?.get('hidden') || {}));
 
   // fs.watch récursif (Linux : Node >= 20) pour couvrir les sous-agents. Le dossier n'existe qu'après
   // la première session Claude du projet : on réessaie à chaque rafraîchissement.
@@ -88,13 +89,14 @@ function activate(ctx) {
 
   // light : rafraîchissement déclenché par l'activité (watcher, minuterie) ; skills et routage relus au plus toutes les 30 s.
   // Les actions de l'utilisateur (enregistrer, installer, bouton ↻) appellent refresh() et relisent tout.
-  let stale, needFull = false;
+  let stale, needFull = false, expiries = []; // heure où chaque conversation listée dépasse 10 min sans écrire
   function refresh(light) {
     ensureWatch(); AGENTS.forEach((a) => a.watch && ensureDirWatch(path.join(os.homedir(), a.watch)));
     try {
       // Conversations du projet actives depuis moins de 10 min (plusieurs Claude en parallèle) : réunies dans une seule vue.
       const files = cwd() ? AGENTS.filter((a) => a.find).flatMap((a) => a.find(os.homedir(), cwd(), LIVE).map((f) => [f, a.parse])) : [];
       const ks = files.map(([f]) => stamp(f)), k = ks.join('||');
+      expiries = files.map(([f]) => fs.statSync(f).mtimeMs + LIVE);
       // Empreinte posée avant le parse : un transcript qui fait planter n'est réessayé qu'à sa prochaine écriture, l'ancienne session reste affichée.
       if (k !== lastStamp) { lastStamp = k; const next = new Map();
         const all = files.map(([f, parse], i) => { const v = parsed.get(ks[i]) || { ...parse(f), mtime: fs.statSync(f).mtimeMs }; next.set(ks[i], v); return v; })
@@ -129,9 +131,9 @@ function activate(ctx) {
     const cur = session?.events.find((e) => e.tool === 'Skill' && live.has(e.agent));
     bar.text = session ? `◈ ${fmt(t)} tok${usd} · ctx ${Math.round((session.context / CTX) * 100)}% · ${active} actif(s)${cur ? ` · ${cur.agent} ↔ ${cur.detail}` : ''}` : '◈ Vigie : aucune session';
     bar.show();
-    // Pas de minuterie : un seul réveil, au moment précis où un agent sans activité cesse d'être « actif ».
+    // Pas de minuterie : un seul réveil, au moment précis où un agent cesse d'être « actif » ou une conversation sort de la liste.
     clearTimeout(stale);
-    const ds = session ? session.agents.filter(busy).map((x) => x.mtime + LIVE - Date.now()) : [];
+    const ds = (session ? session.agents.filter(busy).map((x) => x.mtime + LIVE) : []).concat(expiries).map((t) => t - Date.now()).filter((d) => d > 0);
     if (ds.length && !disposed) { stale = setTimeout(refresh, Math.min(...ds) + 1000, true); stale.unref?.(); }
     post();
   }
@@ -381,7 +383,7 @@ function activate(ctx) {
     else if (m && typeof m === 'object' && AGENTS.some((a) => a.kind === m.term && a.cli)) openCli(AGENTS.find((a) => a.kind === m.term).cli);
     else if (m === 'browser') openBrowser();
     else if (m === 'refresh') refresh();
-    else if (m && typeof m === 'object' && typeof m.hide === 'string') { hidden.set(m.hide, Date.now()); lastStamp = ''; refresh(true); post(); }
+    else if (m && typeof m === 'object' && typeof m.hide === 'string') { hidden.set(m.hide, Date.now()); ctx.workspaceState?.update('hidden', Object.fromEntries(hidden)); lastStamp = ''; refresh(true); post(); }
     else if (m === 'install') installRouter();
     else if (m === 'limits') installLimits();
     else if (m === 'new') editSkill(null, web);
