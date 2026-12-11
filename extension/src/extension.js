@@ -258,15 +258,16 @@ function activate(ctx) {
 
   async function open() {
     await run('workbench.view.extension.vigie');
-    // Skills + En direct empilés à gauche, chat Claude Code à droite : tout visible sans changer d'onglet.
-    if (hasChat()) await run('claude-vscode.sidebar.open');
+    // Chat Claude à l'emplacement choisi par l'utilisateur (onglet, panneau ou barre latérale), puis En direct.
+    if (hasChat()) await openChat();
     else {
       openTerminal();
       // Commande interne de VS Code : met la chronologie à côté du terminal. Sans effet si elle disparaît.
       await run('vscode.moveViews', { viewIds: ['vigie.timeline'], destinationId: 'workbench.panel.terminal' });
     }
-    openLive();
-    openChat();
+    // Chat ouvert en onglet : En direct va dans le groupe d'à côté, sinon il le recouvrirait (ou l'inverse).
+    const t = vscode.window.tabGroups.activeTabGroup.activeTab;
+    openLive(/claude/i.test(t?.input?.viewType || '') ? vscode.ViewColumn.Beside : vscode.ViewColumn.Active);
   }
 
   // Dashboard dans le navigateur : serveur local (127.0.0.1 seulement), jeton dans l'URL, données poussées en direct (SSE).
@@ -283,6 +284,7 @@ function activate(ctx) {
       const h = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' };
       if (u.pathname === '/') return res.writeHead(200, { ...h, 'content-type': 'text/html; charset=utf-8' }).end(html('live', crypto.randomBytes(16).toString('hex'), token));
       if (u.pathname === '/act' && req.method === 'POST') return act(req, res, h);
+      if (u.pathname === '/export') return exportWeb(res, h);
       if (u.pathname !== '/events') return res.writeHead(404).end();
       res.writeHead(200, { ...h, 'content-type': 'text/event-stream' }).write(`data: ${JSON.stringify(data())}\n\n`);
       clients.add(res);
@@ -293,6 +295,17 @@ function activate(ctx) {
       webUrl = `http://127.0.0.1:${server.address().port}/?t=${token}`;
       vscode.env.openExternal(vscode.Uri.parse(webUrl));
     });
+  }
+
+  // Export depuis le navigateur : l'archive est téléchargée par le navigateur, pas de dialogue dans VS Code.
+  function exportWeb(res, h) {
+    const name = `claude-config-${new Date().toISOString().slice(0, 10)}.tar.gz`;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vigie-dl-')), f = path.join(dir, name);
+    const done = () => fs.rmSync(dir, { recursive: true, force: true });
+    try { require('./exportconfig').exportConfig(home, f, { version: ctx.extension.packageJSON.version, repository: ctx.extension.packageJSON.repository?.url }); }
+    catch (e) { done(); return res.writeHead(500, { ...h, 'content-type': 'text/plain; charset=utf-8' }).end('Export impossible : ' + e.message); }
+    res.writeHead(200, { ...h, 'content-type': 'application/gzip', 'content-disposition': `attachment; filename="${name}"` });
+    fs.createReadStream(f).on('close', done).pipe(res);
   }
 
   // Actions du navigateur : seulement l'éditeur de skills (lecture, création, modification, essai). Les réponses reviennent dans la réponse HTTP.
@@ -389,6 +402,7 @@ function activate(ctx) {
     else if (m && typeof m === 'object' && AGENTS.some((a) => a.kind === m.chat && a.chat)) run(AGENTS.find((a) => a.kind === m.chat).chat.command);
     else if (m && typeof m === 'object' && AGENTS.some((a) => a.kind === m.term && a.cli)) openCli(AGENTS.find((a) => a.kind === m.term).cli);
     else if (m === 'browser') openBrowser();
+    else if (m === 'export') run('vigie.exportConfig');
     else if (m === 'refresh') refresh();
     else if (m && typeof m === 'object' && typeof m.hide === 'string') { hidden.set(m.hide, Date.now()); ctx.workspaceState?.update('hidden', Object.fromEntries(hidden)); lastStamp = ''; refresh(true); post(); }
     else if (m === 'install') installRouter();
@@ -442,9 +456,10 @@ new EventSource('/events?t=${web}').onmessage = (e) => dispatchEvent(new Message
 
   // En direct dans la zone d'éditeur : même vue que la barre latérale, dans un onglet (une seule instance).
   let livePanel = null;
-  function openLive() {
-    if (livePanel) return livePanel.reveal(undefined, true);
-    livePanel = vscode.window.createWebviewPanel('vigie.livePanel', 'Vigie — En direct', { viewColumn: vscode.ViewColumn.Active, preserveFocus: true }, { enableScripts: true, localResourceRoots: [], retainContextWhenHidden: true });
+  function openLive(col) {
+    col = typeof col === 'number' ? col : undefined; // appelée aussi comme commande, sans colonne
+    if (livePanel) return livePanel.reveal(col, true);
+    livePanel = vscode.window.createWebviewPanel('vigie.livePanel', 'Vigie — En direct', { viewColumn: col ?? vscode.ViewColumn.Active, preserveFocus: true }, { enableScripts: true, localResourceRoots: [], retainContextWhenHidden: true });
     livePanel.iconPath = vscode.Uri.file(path.join(ctx.extensionPath, 'media', 'icon.png'));
     livePanel.webview.html = html('live', crypto.randomBytes(16).toString('hex'));
     views.add(livePanel);

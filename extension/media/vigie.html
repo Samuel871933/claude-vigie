@@ -113,6 +113,7 @@
   }
   .agent .up{color:var(--mute);font-weight:400;margin-right:4px}
   .top button{background:var(--panel2);border:1px solid var(--line);border-radius:5px;padding:1px 8px;font-size:11px}
+  .top #export{color:var(--acc);border-color:var(--acc)}
   .top button:hover{border-color:var(--acc)}
   /* Onglet d'éditeur (large) : bandeau d'état en haut, Agents en colonne principale, le reste en colonne latérale. */
   .cols{display:block}
@@ -263,7 +264,7 @@
 
 <div id="live-v">
   <div class="top"><span class="pill" id="state">aucune session</span><span id="models"></span><span class="sp"></span>
-    <button id="web" title="Ouvrir ce dashboard dans le navigateur (mis à jour en direct)">Navigateur ↗</button><button id="term" title="Aller au chat Claude Code">Chat Claude</button><button id="cterm" title="Lancer claude dans un terminal">Terminal Claude</button><span id="agentBtns" style="display:contents"></span><button id="refresh" title="Rafraîchir">↻</button></div>
+    <button id="export" title="Exporter la config Claude (CLAUDE.md, skills, agents, plugins, routage Vigie) dans une archive à réinstaller ailleurs">⤓ Exporter ma config</button><button id="web" title="Ouvrir ce dashboard dans le navigateur (mis à jour en direct)">Navigateur ↗</button><button id="term" title="Aller au chat Claude Code">Chat Claude</button><button id="cterm" title="Lancer claude dans un terminal">Terminal Claude</button><span id="agentBtns" style="display:contents"></span><button id="refresh" title="Rafraîchir">↻</button></div>
   <div class="card" id="c-tok">
     <div class="sub"><span title="Entrée + écriture en cache + sortie, sans le cache relu">Tokens de la session (hors cache relu)</span><span id="req"></span></div>
     <div class="big" id="tok">0</div>
@@ -348,6 +349,7 @@ $('cterm').onclick = () => vscode.postMessage('claudeTerm');
 // Boutons des autres agents (src/agents.js) : Chat si leur extension VS Code est là, Terminal si leur CLI est trouvé.
 $('agentBtns').onclick = (e) => { const b = e.target.closest('button'); if (b) vscode.postMessage({ [b.dataset.act]: b.dataset.kind }); };
 $('web').onclick = () => vscode.postMessage('browser');
+$('export').onclick = () => (vscode.web ? location.assign('/export' + location.search) : vscode.postMessage('export'));
 $('refresh').onclick = () => vscode.postMessage('refresh');
 let pOpen = false; const evOpen = new Set(); // dépliés : survivent aux rafraîchissements
 $('route').onclick = (e) => { if (e.target.id === 'install') vscode.postMessage('install'); if (e.target.id === 'pmore') { pOpen = !pOpen; render(); } };
