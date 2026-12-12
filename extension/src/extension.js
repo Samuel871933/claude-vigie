@@ -62,7 +62,7 @@ function activate(ctx) {
   };
   // Empreinte du transcript principal + sous-agents : on ne réanalyse que si l'un d'eux a changé.
   const stamp = (f) => {
-    let k = `${f}:${fs.statSync(f).mtimeMs}`;
+    const st = fs.statSync(f); let k = `${f}:${st.mtimeMs}:${st.size}`; // taille : un fichier gardé ouvert grossit sans que son mtime bouge (Windows)
     const d = path.join(f.replace(/\.jsonl$/, ''), 'subagents');
     try { for (const n of fs.readdirSync(d)) k += `|${n}:${fs.statSync(path.join(d, n)).mtimeMs}`; } catch { /* pas de sous-agents */ }
     return k;
@@ -101,12 +101,12 @@ function activate(ctx) {
       // Conversations du projet actives depuis moins de 10 min (plusieurs Claude en parallèle) : réunies dans une seule vue.
       lastLive = cwd() ? undefined : latestCwd(projectsDir, LIVE) || undefined;
       const live = liveCwd();
-      const files = live ? AGENTS.filter((a) => a.find).flatMap((a) => a.find(os.homedir(), live, LIVE).map((f) => [f, a.parse])) : [];
+      const files = live ? AGENTS.filter((a) => a.find).flatMap((a) => a.find(os.homedir(), live, LIVE).map((f) => [f, a.parse, a.mtime || ((x) => fs.statSync(x).mtimeMs)])) : [];
       const ks = files.map(([f]) => stamp(f)), k = ks.join('||');
-      expiries = files.map(([f]) => fs.statSync(f).mtimeMs + LIVE);
+      expiries = files.map(([f, , mt]) => mt(f) + LIVE);
       // Empreinte posée avant le parse : un transcript qui fait planter n'est réessayé qu'à sa prochaine écriture, l'ancienne session reste affichée.
       if (k !== lastStamp) { lastStamp = k; const next = new Map();
-        const all = files.map(([f, parse], i) => { const v = parsed.get(ks[i]) || { ...parse(f), mtime: fs.statSync(f).mtimeMs }; next.set(ks[i], v); return v; })
+        const all = files.map(([f, parse, mt], i) => { const v = parsed.get(ks[i]) || { ...parse(f), mtime: mt(f) }; next.set(ks[i], v); return v; })
           // Ni prompt ni requête : onglet ouvert jamais utilisé, que Claude Code réécrit à sa fermeture (mtime récent) : pas un agent.
           .filter((x) => !x.empty && (x.requests || x.lastPrompt));
         parsed = next;

@@ -13,12 +13,31 @@ function headCwd(file) {
   } catch { return null; } finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 
-// Rollouts du projet (cwd exact) bougés depuis moins de `within` ms, le plus récent d'abord.
+// Dernière écriture d'un rollout. Codex garde le fichier ouvert : sous Windows son mtime reste figé à l'ouverture
+// alors que la taille grandit. On prend donc aussi l'heure de la dernière ligne, relue seulement quand la taille change.
+// shortcut: seule la fin du fichier (64 Ko) est lue ; si la dernière ligne est plus longue, l'heure vient d'une ligne antérieure (ou du mtime).
+const tails = new Map();
+function lastWrite(file) {
+  const st = fs.statSync(file), memo = tails.get(file);
+  if (memo && memo.size === st.size) return Math.max(st.mtimeMs, memo.t);
+  let t = 0, fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const n = Math.min(st.size, 64 * 1024), b = Buffer.alloc(n);
+    fs.readSync(fd, b, 0, n, st.size - n);
+    const m = [...b.toString('utf8').matchAll(/\{"timestamp":"([^"]+)"/g)].pop();
+    t = (m && Date.parse(m[1])) || 0;
+  } catch { /* illisible : mtime seul */ } finally { if (fd !== undefined) fs.closeSync(fd); }
+  tails.set(file, { size: st.size, t });
+  return Math.max(st.mtimeMs, t);
+}
+
+// Rollouts du projet (cwd exact) écrits depuis moins de `within` ms, le plus récent d'abord.
 function findCodexSessions(home, cwd, within = 0) {
   const root = path.join(home, '.codex', 'sessions'), all = [];
   const walk = (d) => { try { for (const e of fs.readdirSync(d, { withFileTypes: true })) {
     const f = path.join(d, e.name);
-    if (e.isDirectory()) walk(f); else if (e.name.endsWith('.jsonl')) { try { all.push({ f, t: fs.statSync(f).mtimeMs }); } catch { /* disparu */ } }
+    if (e.isDirectory()) walk(f); else if (e.name.endsWith('.jsonl')) { try { all.push({ f, t: lastWrite(f) }); } catch { /* disparu */ } }
   } } catch { /* pas de dossier Codex */ } };
   walk(root);
   return all.filter((x) => Date.now() - x.t < within).sort((a, b) => b.t - a.t).filter((x) => headCwd(x.f) === cwd).map((x) => x.f);
@@ -66,4 +85,4 @@ function parseCodex(file) {
     origin: { idx: 0, mem: 0, mcp: 0, skill: 0, tool: Math.round(tool / 3.5), conv: Math.round(conv / 3.5) }, events: events.reverse().slice(0, 300) };
 }
 
-module.exports = { findCodexSessions, parseCodex };
+module.exports = { findCodexSessions, parseCodex, lastWrite };

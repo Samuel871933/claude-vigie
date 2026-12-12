@@ -67,3 +67,16 @@ test('codex: un sous-agent (fork) est rangé sous son parent, pas en conversatio
   assert.deepEqual(m.agents.map((a) => [a.description, a.depth, a.parent]), [['codex', 0, undefined], ['Dalton', 1, 'lead:sa']]);
   assert.equal(m.requests, 4);
 });
+
+test('codex: rollout gardé ouvert (mtime figé, Windows) : actif selon l\'heure de sa dernière ligne', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'vigie-cx-'));
+  const d = path.join(home, '.codex', 'sessions', '2026', '01', '01');
+  fs.mkdirSync(d, { recursive: true });
+  const f = path.join(d, 'rollout-open.jsonl'), old = new Date(Date.now() - 3600000);
+  fs.writeFileSync(f, [line(old.toISOString(), 'session_meta', { id: 'so', cwd: '/p/o' }), line(new Date().toISOString(), 'event_msg', { type: 'task_started' })].join('\n'));
+  fs.utimesSync(f, old, old);
+  assert.deepEqual(findCodexSessions(home, '/p/o', 60000), [f]);
+  fs.writeFileSync(f, line(old.toISOString(), 'session_meta', { id: 'so', cwd: '/p/o' })); // dernière ligne ancienne aussi
+  fs.utimesSync(f, old, old);
+  assert.deepEqual(findCodexSessions(home, '/p/o', 60000), []);
+});
